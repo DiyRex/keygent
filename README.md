@@ -298,6 +298,12 @@ Each secret has a mode (change it with `keygent edit <handle>`):
 | `confirm` | Uses Claude Code's own permission dialog. Convenient, but an agent can work around it. Use it only for low-risk secrets. |
 | `deny` | Never used. |
 
+**Built today (Linux desktops):** the same requests open a keygent dialog. It shows the request exactly as keygent
+renders it, plus two **session words** that `keygent unseal` printed in your terminal. Touch your fingerprint reader
+(if `fprintd` has a finger enrolled), or type your **keygent passphrase**, never your login password. **If a dialog
+doesn't show your session words, it's fake: press Deny.** Over SSH or without a desktop, use `keygent approve`.
+Windows Hello comes with the Windows build ([ADR 0025](docs/adr/0025-native-approval-linux-windows.md)).
+
 **Built today (macOS):** when a custody secret first reaches a new host, the request is shown as a Touch ID prompt that
 keygent itself raises: *"keygent is trying to let do/token be sent to https://api.example.test by the custody proxy from now
 on [grant 1a2b3c4d]"*. Touch ID or your login password approves it, and Cancel denies it. Either way you can also

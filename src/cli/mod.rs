@@ -21,6 +21,8 @@ mod session;
 mod trust;
 #[cfg(unix)]
 mod uv;
+#[cfg(target_os = "linux")]
+mod uv_linux;
 
 use crate::error::{Error, Result};
 use std::io::Write;

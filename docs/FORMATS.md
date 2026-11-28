@@ -122,7 +122,10 @@ Not built yet: rotation, the 10-min tripwire anchor, the `rekey` epoch record.
 Custody (ADR 0022): an `egress` record per (decision, host, handles) of a run, written before the run's `end` record:
 `{"event":"egress","handles":["do/token"],"decision":"forwarded"|"credential_endpoint_mismatch","host":"api.digitalocean.com","requests":3}`.
 Approving a host on first use (C1c) writes `{"event":"host_allow","handles":["do/token"],"decision":"approved","channel":"terminal","host":"…"}`
-(`"channel":"native"` when approved at the Touch ID prompt, ADR 0024).
+(`"channel":"native"` when approved at the Touch ID prompt or by fingerprint, ADR 0024/0025; `"channel":"dialog"` when the
+keygent passphrase was typed into the Linux approval dialog). The unseal handoff carries two optional fields for that dialog:
+`0x2006` GUI env (`KEY=value` lines, allowlisted keys only) and `0x2007` session words. `Approve` has an optional `0x104f`
+channel flag (dialog), bound by the proof.
 
 ## 6. Hook I/O (Claude Code adapter, per ADR 0001)
 

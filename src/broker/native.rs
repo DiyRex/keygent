@@ -11,6 +11,8 @@
 //! - Requests the prompt can't show (unbound runs, scripts, long or escaped commands) are never prompted: they need
 //!   the terminal or console, which show everything (SPEC §5.5.2).
 //! - The helper is a separate process so the frameworks behind the prompt never load into the broker (RSS budget).
+//! - Linux (ADR 0025): fingerprint (`y`, trusted like Touch ID) or the keygent passphrase, which the helper turns
+//!   into an `Approve` proof itself (`p`): that path is verified by the broker, not trusted.
 //!
 //! **T2** (same-user agent): it can't answer the prompt (the helper's pipe belongs to the broker) or change its text
 //! (rendered from the grant). It can run `keygent __uv` itself, but that answer reaches no broker. Replacing the
@@ -26,8 +28,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-/// Native prompts exist on macOS; test builds exercise the queue everywhere with a scripted helper.
-pub const ENABLED: bool = cfg!(any(target_os = "macos", feature = "test-profile"));
+/// Native prompts exist on macOS (Touch ID) and Linux desktops (fingerprint or passphrase dialog, ADR 0025); test
+/// builds exercise the queue everywhere with scripted helpers.
+pub const ENABLED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    feature = "test-profile"
+));
 
 /// How long the helper gets to go away after its stdin closes, before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(4);
@@ -48,7 +55,12 @@ struct Ask {
 }
 
 pub fn spawn(shared: &Arc<Shared>) -> bool {
-    if !ENABLED {
+    // Linux needs the desktop session captured at unseal (no display, e.g. over SSH: terminal and console only)
+    if !ENABLED
+        || (cfg!(target_os = "linux")
+            && !cfg!(feature = "test-profile")
+            && shared.gui_env.is_empty())
+    {
         return true;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -152,10 +164,12 @@ fn still_open(shared: &Shared, ask: &Ask) -> bool {
     })
 }
 
-fn helper(exe: &PathBuf) -> std::io::Result<Child> {
+fn helper(shared: &Shared, exe: &PathBuf) -> std::io::Result<Child> {
     let mut c = Command::new(exe);
     c.arg("__uv")
         .env_clear()
+        // validated at unseal and again at handoff decode (allowlisted keys only)
+        .envs(shared.gui_env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -168,13 +182,23 @@ fn helper(exe: &PathBuf) -> std::io::Result<Child> {
 
 /// Raise one prompt. `Some(true)` approved, `Some(false)` denied by the human, `None` no decision.
 fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) -> Option<bool> {
-    let Ok(mut child) = helper(exe) else {
+    let Ok(mut child) = helper(shared, exe) else {
         shared.log.event(Level::Warn, "native_unavailable", None);
         return None;
     };
     let mut stdin = child.stdin.take();
     if let Some(w) = stdin.as_mut()
-        && w.write_all(format!("{}\n", ask.text).as_bytes()).is_err()
+        && w.write_all(
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                ask.text,
+                crypto::hex(&ask.id),
+                crypto::hex(&ask.key),
+                shared.words
+            )
+            .as_bytes(),
+        )
+        .is_err()
     {
         stdin = None;
     }
@@ -225,6 +249,8 @@ fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) -> Option<bool> {
             true
         })
         .unwrap_or(false),
+        // the passphrase dialog's proof already went through `Approve` (verified there, `channel: dialog`)
+        b'p' => return Some(true),
         _ => false,
     };
     if decided {

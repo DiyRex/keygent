@@ -190,7 +190,7 @@ fn stream(d: &platform::Dirs, id: &[u8; GRANT_ID_LEN]) -> Result<()> {
     }
 }
 
-fn fetch_pending(d: &platform::Dirs) -> Result<Vec<PendingGrant>> {
+pub(super) fn fetch_pending(d: &platform::Dirs) -> Result<Vec<PendingGrant>> {
     let mut c = client::connect(d, Class::Auth)?;
     let f = c.request(ty::PENDING, &[])?;
     if f.ty != ty::PENDING_REPLY {
@@ -255,12 +255,29 @@ pub fn approve(a: Args) -> Result<()> {
         let l = vault::lock(&d)?;
         super::cmds::unlock_vault(&mut con, &d, &l)?
     };
-    let mut c: Conn = client::connect(&d, Class::Auth)?;
+    send_approval(&d, v, &g.id, &g.key, remember, false)?;
+    con.say("keygent: approved");
+    Ok(())
+}
+
+/// Prove the passphrase to the broker for one grant (SPEC §5.5.2): mutual auth, then `Approve` with `proof_c` over
+/// the grant id, the grant key the human saw, `remember` and whether it came from the approval dialog (ADR 0025).
+/// The vault (and its DEK) is dropped as soon as the proof exists; the passphrase itself never leaves this process.
+pub(super) fn send_approval(
+    d: &platform::Dirs,
+    v: vault::Vault,
+    id: &[u8; GRANT_ID_LEN],
+    key: &[u8; 32],
+    remember: bool,
+    dialog: bool,
+) -> Result<()> {
+    let mut c: Conn = client::connect(d, Class::Auth)?;
     c.verify_broker(&v.broker_proof(&c.nc, &c.welcome.nonce)?)?;
     let mut ap = Approve {
-        id: g.id,
-        key: g.key,
+        id: *id,
+        key: *key,
         remember,
+        dialog,
         proof: [0; 32],
     };
     let req = ap.request_bytes().map_err(|_| Error::Internal(152))?;
@@ -270,7 +287,6 @@ pub fn approve(a: Args) -> Result<()> {
     if f.ty != ty::OK {
         return Err(Error::BrokerUnverified);
     }
-    con.say("keygent: approved");
     Ok(())
 }
 

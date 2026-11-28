@@ -68,6 +68,10 @@
 | Audit edit or truncation | T2 | HMAC chain + anchor in the index |
 | Approval of `bash ./x.sh` while the script holds (or later gets) the payload | T2 | script binding: file hashes in the grant key, shown in `approve`, re-checked before exec |
 | Approval display spoofing (bidi, ANSI, newlines, zero-width, padding, truncated native prompt) | T2 | `render_for_approval()` escaping. Native prompt only for short plain commands |
+| Fake approval dialog phishes the keygent passphrase (Linux dialogs are same-user windows) | T2 | Session words printed only at unseal appear in every genuine dialog; the keygent passphrase is asked for, never the login password; GNOME pinentry is system-drawn. Residual: a user who ignores missing words can be phished (rotate with `keygent passwd`; ADR 0025) |
+| Agent runs `keygent __uv` itself with friendly text and a malicious request's id | T2 | The helper shows only the broker's rendering of the request it fetched by id and key, never the text it was handed; without the full grant key it shows nothing; it never knows the session words (ADR 0025) |
+| Agent plants a `pinentry`/`fprintd-verify` or passes `LD_PRELOAD` to the dialog | T2 | Fixed root-owned, non-writable paths only, no `PATH`; allowlisted, validated desktop env only; helper non-dumpable (ADR 0025) |
+| Agent disables keygent with an environment switch | T2 | No such switch exists for the hook, the dialog or the broker (unlike co-installed tools' `*_DISABLED` vars) |
 | Agent floods bad auth proofs to stall the human | T2 | per-connection delay, correct proofs never delayed, reserved connections |
 | Agent floods grants to bury a malicious one among benign ones | T2 | 16 pending max, dedupe, id required with several pending, FIFO prompts |
 | Other hooks (e.g. lean-ctx observe) see raw prompts or outputs in parallel | T1/T2 | chain composer: keygent first, observers get blocked or redacted data |

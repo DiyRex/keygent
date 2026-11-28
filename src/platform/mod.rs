@@ -103,18 +103,11 @@ pub enum Uv {
 }
 
 /// Raise the OS user-verification prompt with `reason` and block until it is answered; `cancelled` is polled and
-/// dismisses the prompt when it returns true. macOS only (LocalAuthentication); elsewhere `Unavailable`. Call only from
-/// the `keygent __uv` helper process: on macOS it loads Foundation into the calling process.
+/// dismisses the prompt when it returns true. macOS LocalAuthentication (Linux has its own dialog, ADR 0025). Call only
+/// from the `keygent __uv` helper process: it loads Foundation into the calling process.
+#[cfg(target_os = "macos")]
 pub fn user_verify(reason: &str, cancelled: &dyn Fn() -> bool) -> Uv {
-    #[cfg(target_os = "macos")]
-    {
-        macos::user_verify(reason, cancelled)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (reason, cancelled);
-        Uv::Unavailable
-    }
+    macos::user_verify(reason, cancelled)
 }
 
 /// The platform implementation for this build.

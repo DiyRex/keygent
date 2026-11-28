@@ -42,7 +42,7 @@ Decisions: [ADR 0006](adr/0006-cross-platform.md). Every row is **verified in th
 | **Passphrase input** | `/dev/tty`, termios echo off | same | `CONIN$`, console mode without echo |
 | **Path canonicalization** | `realpath`, case-sensitive | `realpath`, case-insensitive | `GetFinalPathNameByHandleW`, case-insensitive, expand 8.3 names, strip `\\?\`, deny ADS |
 | **Output encodings** | UTF-8 | UTF-8 | UTF-8 + UTF-16LE |
-| **Native approval prompt** | none without root polkit policy → `keygent approve` / console | `LAContext.evaluatePolicy` (Touch ID / password) in the broker-spawned `keygent __uv` helper, broker reason text ✓ ([ADR 0024](adr/0024-native-approval-macos.md)) | **pending Phase 0 pass/fail** (needs per-request text: `UserConsentVerifier` or a per-grant Passport key); until then terminal + console only |
+| **Native approval prompt** | desktop: `pinentry` dialog (broker text + session words), `fprintd` fingerprint else keygent passphrase → `Approve` proof ✓ ([ADR 0025](adr/0025-native-approval-linux-windows.md)); headless → `keygent approve` / console | `LAContext.evaluatePolicy` (Touch ID / password) in the broker-spawned `keygent __uv` helper, broker reason text ✓ ([ADR 0024](adr/0024-native-approval-macos.md)) | **planned with the Windows layer** (`UserConsentVerifier` per-request text, else a per-grant Passport key; ADR 0025); until then terminal + console only |
 | **Reveal clipboard** (CLI) | `wl-copy` / X11 with `x-kde-passwordManagerHint=secret` | `NSPasteboard` + `org.nspasteboard.ConcealedType` | `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadToCloudClipboard=0` |
 | **Rollback tripwire** | `secret-tool` (Secret Service) if running, else owner-only file `~/.local/state/keygent/` (also holds the device pepper) | Keychain item | Credential Manager |
 | **Lock/sleep auto-seal** (Phase 6) | logind `Lock`, `PrepareForSleep` | `com.apple.screenIsLocked`, IOKit sleep | `WTS_SESSION_LOCK`, `PBT_APMSUSPEND` |
@@ -54,7 +54,7 @@ Decisions: [ADR 0006](adr/0006-cross-platform.md). Every row is **verified in th
 
 | Environment | Support | Notes |
 |---|---|---|
-| macOS / Windows / Linux desktop | **Full** | Native approval prompt on macOS and Windows. Linux uses `keygent approve` or the console |
+| macOS / Windows / Linux desktop | **Full** | Native approval prompt: Touch ID (macOS), fingerprint or passphrase dialog (Linux desktop); Windows Hello with the Windows layer |
 | WSL2 | Supported **as Linux** | Install the Linux build inside WSL. `/run/user/<uid>` may be missing (fallback dir). No native prompt. The console prints its URL for the Windows browser. A Windows-host Claude Code calling WSL keygent is unsupported |
 | SSH / headless Linux | Supported | `unseal` needs a terminal. Approve from a second SSH session with `keygent approve`. No console auto-open |
 | Windows RDP | Supported | Broker per logon session. Windows Hello may be unavailable over RDP, so fall back to `keygent approve` |

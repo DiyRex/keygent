@@ -470,6 +470,8 @@ pub struct Approve {
     pub id: [u8; GRANT_ID_LEN],
     pub key: [u8; 32],
     pub remember: bool,
+    /// The passphrase was typed into the broker-spawned approval dialog (audit `channel: dialog`, ADR 0025).
+    pub dialog: bool,
     pub proof: [u8; 32],
 }
 
@@ -480,6 +482,9 @@ impl Approve {
         e.bytes(t::GRANT_ID, &self.id)?;
         e.bytes(t::GRANT_KEY, &self.key)?;
         e.bool(t::REMEMBER, self.remember)?;
+        if self.dialog {
+            e.bool(t::CHANNEL, true)?;
+        }
         Ok(done(e))
     }
     pub fn encode(&self) -> Result<Vec<u8>, TlvError> {
@@ -488,6 +493,9 @@ impl Approve {
         e.bytes(t::GRANT_ID, &self.id)?;
         e.bytes(t::GRANT_KEY, &self.key)?;
         e.bool(t::REMEMBER, self.remember)?;
+        if self.dialog {
+            e.bool(t::CHANNEL, true)?;
+        }
         Ok(done(e))
     }
     pub fn decode(b: &[u8]) -> Result<Approve, TlvError> {
@@ -500,11 +508,16 @@ impl Approve {
         let key = d.as_array(t::GRANT_KEY, v)?;
         let v = d.req(t::REMEMBER)?;
         let remember = d.as_bool(t::REMEMBER, v)?;
+        let dialog = match d.opt(t::CHANNEL)? {
+            Some(v) => d.as_bool(t::CHANNEL, v)?,
+            None => false,
+        };
         d.finish()?;
         Ok(Approve {
             id,
             key,
             remember,
+            dialog,
             proof,
         })
     }
@@ -614,8 +627,19 @@ mod tests {
             key: [1; 32],
             remember: false,
             proof: [2; 32],
+            dialog: false,
         };
         assert_eq!(Approve::decode(&a.encode().unwrap()).unwrap(), a);
+        // the dialog flag is optional on the wire and bound by the proof (part of the request bytes)
+        let d = Approve {
+            id,
+            key: [1; 32],
+            remember: false,
+            proof: [2; 32],
+            dialog: true,
+        };
+        assert_eq!(Approve::decode(&d.encode().unwrap()).unwrap(), d);
+        assert_ne!(d.request_bytes().unwrap(), a.request_bytes().unwrap());
         assert_eq!(
             decode_u32(&encode_u32(t::EXIT_CODE, 74).unwrap(), t::EXIT_CODE).unwrap(),
             74

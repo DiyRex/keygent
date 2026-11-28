@@ -212,6 +212,27 @@ pub fn harden_broker() -> Hardening {
     h
 }
 
+/// Hardening for the approval helper (`keygent __uv`, ADR 0024/0025), which may hold a typed passphrase: no core
+/// dumps, and not attachable by same-user processes (Linux `PR_SET_DUMPABLE` 0 also hides `/proc/<pid>/mem` and
+/// `environ`; macOS `PT_DENY_ATTACH`). Returns whether both took effect.
+pub fn harden_helper() -> bool {
+    let zero = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid rlimit pointer.
+    let core = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &zero) } == 0;
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl with integer arguments.
+    let attach = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0;
+    #[cfg(target_os = "macos")]
+    // SAFETY: PT_DENY_ATTACH takes no address/data.
+    let attach = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) } == 0;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let attach = false;
+    core && attach
+}
+
 /// Block SIGTERM/SIGHUP/SIGINT in the calling thread (call before spawning threads so all inherit the mask);
 /// `wait_term_signal` then receives them synchronously.
 pub fn block_term_signals() {
@@ -458,4 +479,38 @@ pub fn memfd_with(data: &[u8]) -> Result<std::fs::File> {
     let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
     f.write_all(data)?;
     Ok(f)
+}
+
+/// Desktop-session variables the approval dialog needs (ADR 0025), captured at `unseal` from the human's terminal.
+/// Only these keys pass, and only values of the expected shape: no control characters, bounded length.
+pub const GUI_KEYS: [&str; 5] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+pub fn gui_var_ok(key: &str, value: &str) -> bool {
+    let plain =
+        !value.is_empty() && value.len() <= 512 && value.bytes().all(|b| (0x21..0x7f).contains(&b));
+    let abs_path = |v: &str| v.starts_with('/') && !v.split('/').any(|c| c == "..");
+    plain
+        && match key {
+            "DISPLAY" => value.split_once(':').is_some_and(|(host, n)| {
+                host.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                    && !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            }),
+            "WAYLAND_DISPLAY" => {
+                value.len() <= 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            }
+            "XAUTHORITY" | "XDG_RUNTIME_DIR" => abs_path(value),
+            "DBUS_SESSION_BUS_ADDRESS" => value.starts_with("unix:"),
+            _ => false,
+        }
 }
