@@ -19,6 +19,8 @@ mod rules;
 mod session;
 #[cfg(unix)]
 mod trust;
+#[cfg(unix)]
+mod uv;
 
 use crate::error::{Error, Result};
 use std::io::Write;
@@ -200,6 +202,8 @@ fn run(argv: &[String]) -> Result<()> {
         "seal" => session::seal(Args::parse(&rest, &[], "keygent seal")?),
         #[cfg(all(unix, feature = "test-profile"))]
         "__redact" => session::test_redact(),
+        #[cfg(unix)]
+        "__uv" if rest.is_empty() => uv::helper(),
         #[cfg(unix)]
         "broker" => Err(Error::Usage(
             "keygent broker is started by 'keygent unseal'",

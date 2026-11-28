@@ -336,3 +336,154 @@ fn first_use_of_a_new_host_asks_the_human() {
     );
     assert_no_plaintext(&root, &c);
 }
+
+// ---------------------------------------------------------------- native approval (SPEC §4.3, ADR 0024)
+//
+// Under `test-profile` the `keygent __uv` helper answers from `<root>/test-uv` (`y`, `n`, `wait`) and records the
+// text it was asked to show (and `cancelled` when withdrawn) in `<root>/test-uv-seen`: no real dialog is raised.
+
+/// A custody vault whose proxy points at the stand-in API, and the curl command that uses it.
+fn host_setup(side: &Root, port: u16) -> (Root, String, PathBuf) {
+    let root = Root::new();
+    init(&root);
+    let c = canary();
+    assert_eq!(add(&root, "do/token", &c).0, 0);
+    assert_eq!(unseal(&root, &[]).0, 0);
+    std::fs::write(root.0.join("state/test-upstream"), port.to_string()).unwrap();
+    std::fs::copy(
+        side.0.join("ca.pem"),
+        root.0.join("state/test-upstream-ca.pem"),
+    )
+    .unwrap();
+    let proj = root.0.join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    (root, c, proj)
+}
+
+const CURL: &str = "T={{keygent:do/token}} sh -c 'curl -s \"$KEYGENT_PROXY_URL/api.example.test/v2/account\" -H \"Authorization: Bearer $T\"'";
+
+fn go(root: &Root, proj: &Path) -> (i32, String, String) {
+    let mut x = common::cmd(root, &["run", "--", CURL]);
+    x.current_dir(proj);
+    Session::start_cmd(x).finish()
+}
+
+fn uv_seen(root: &Root) -> String {
+    std::fs::read_to_string(root.0.join("test-uv-seen")).unwrap_or_default()
+}
+
+fn ls(root: &Root) -> String {
+    run(root, &["ls"], &[]).1
+}
+
+#[test]
+fn native_prompt_approves_a_first_use_host_with_broker_text() {
+    if !["openssl", "python3", "curl"].iter().all(|t| have(t)) {
+        eprintln!("skip: needs openssl, python3 and curl");
+        return;
+    }
+    let side = Root::new();
+    certs(&side.0);
+    let (server, port, seen) = api(&side.0);
+    let _server = Killed(server);
+    let (root, c, proj) = host_setup(&side, port);
+    std::fs::write(root.0.join("test-uv"), "y").unwrap();
+    let (code, out, err) = go(&root, &proj);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("not approved for that host"), "{out}");
+    // the broker raised the prompt with its own text, and the verified answer stored the host
+    assert!(
+        wait_until(|| ls(&root).contains("custody → api.example.test")),
+        "{}",
+        ls(&root)
+    );
+    let text = uv_seen(&root);
+    assert!(
+        text.starts_with(
+            "let do/token be sent to https://api.example.test by the custody proxy from now on  [grant "
+        ),
+        "{text}"
+    );
+    let (code, out, err) = go(&root, &proj);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("auth=Bearer ‹keygent:do/token›"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("/v2/account Bearer {c}\n")
+    );
+    let audit = std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("\"event\":\"host_allow\"") && audit.contains("\"channel\":\"native\""),
+        "{audit}"
+    );
+    assert!(!text.contains(&c));
+    assert_no_plaintext(&root, &c);
+}
+
+#[test]
+fn native_no_denies_and_a_terminal_decision_withdraws_the_prompt() {
+    if !["openssl", "python3", "curl"].iter().all(|t| have(t)) {
+        eprintln!("skip: needs openssl, python3 and curl");
+        return;
+    }
+    let side = Root::new();
+    certs(&side.0);
+    let (server, port, _seen) = api(&side.0);
+    let _server = Killed(server);
+    let (root, _c, proj) = host_setup(&side, port);
+    // "no" at the prompt: denied and audited, the host stays unapproved
+    std::fs::write(root.0.join("test-uv"), "n").unwrap();
+    let _ = go(&root, &proj);
+    let audit = || std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        wait_until(|| audit().contains("\"decision\":\"denied\",")),
+        "{}",
+        audit()
+    );
+    assert!(!ls(&root).contains("→"), "{}", ls(&root));
+
+    // the prompt is up ("wait") when the human approves in the terminal: the broker withdraws it (closes the
+    // helper's stdin) and nothing it says afterwards counts. A denied request doesn't block a new one: the next run
+    // queues it again.
+    std::fs::write(root.0.join("test-uv"), "wait").unwrap();
+    std::fs::remove_file(root.0.join("test-uv-seen")).unwrap();
+    let _ = run(&root, &["deny", "--all"], &[]);
+    let _ = go(&root, &proj);
+    assert!(
+        wait_until(|| !uv_seen(&root).is_empty()),
+        "prompt raised again"
+    );
+    approve(&root);
+    assert!(
+        wait_until(|| uv_seen(&root).ends_with("cancelled\n")),
+        "the broker closed the helper's stdin: {}",
+        uv_seen(&root)
+    );
+    assert!(ls(&root).contains("custody → api.example.test"));
+    let a = audit();
+    assert!(
+        a.contains("\"channel\":\"terminal\"") && a.matches("\"channel\":\"native\"").count() == 1,
+        "only the earlier deny came from the native prompt: {a}"
+    );
+}
+
+#[test]
+fn unbound_command_runs_are_never_prompted_natively() {
+    let (root, _c, proj) = run_setup();
+    std::fs::write(root.0.join("test-uv"), "y").unwrap();
+    let mut s = run_in(
+        &root,
+        &proj,
+        &["run", "--", "X={{keygent:svc/key}} printenv X"],
+    );
+    s.expect(WAITING);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(
+        uv_seen(&root),
+        "",
+        "unbound runs need the terminal, which shows everything"
+    );
+    approve(&root);
+    let (code, out, err) = s.finish();
+    assert_eq!((code, out.as_str()), (0, "‹keygent:svc/key›\n"), "{err}");
+}

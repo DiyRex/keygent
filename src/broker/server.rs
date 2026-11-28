@@ -262,7 +262,7 @@ fn redact(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
 
 /// Lock the state, reload if the vault changed (sealing on failure), and run `f`. `None` when sealed.
 /// `Shared::write_vault` must only be called from inside `f` (its failures defer a seal to the end of this function).
-fn with_state<T>(shared: &Shared, f: impl FnOnce(&mut super::State) -> T) -> Option<T> {
+pub(super) fn with_state<T>(shared: &Shared, f: impl FnOnce(&mut super::State) -> T) -> Option<T> {
     let mut g = shared.lock_state()?;
     let st = g.as_mut()?;
     if let Err(reason) = shared.reload_if_changed(st) {
@@ -341,6 +341,8 @@ fn grant_create(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
     });
     match r {
         Some(Ok((id, state))) => {
+            // wakes the native approval queue
+            shared.decided.notify_all();
             shared.log.event(Level::Info, "grant_created", None);
             match msg::encode_grant(&id, Some(state)) {
                 Ok(p) => {
@@ -455,51 +457,7 @@ fn approve(shared: &Shared, s: &mut UnixStream, payload: &[u8], nb: &[u8], nc: &
         return;
     }
     let r = with_state(shared, |st| {
-        let pos = st
-            .grants
-            .iter()
-            .position(|g| {
-                crypto::ct_eq(&g.id, &a.id) && g.state == GState::Pending && !g.created.expired()
-            })
-            .ok_or(Error::Policy(PolicyMsg::QueueTimeout))?;
-        let g = st.grants.get(pos).ok_or(Error::Internal(144))?;
-        if !crypto::ct_eq(&g.key, &a.key) {
-            return Err(Error::Policy(PolicyMsg::Changed));
-        }
-        if a.remember && g.unbound {
-            return Err(Error::Policy(PolicyMsg::NoRemember));
-        }
-        // a host approval stores the host for the handle (audited vault write); it is never run (ADR 0022 C1c)
-        if let Some(host) = g.host.clone() {
-            let handle = g.handles.first().cloned().ok_or(Error::Internal(154))?;
-            let mut rec = crate::vault::audit::Record::new("host_allow");
-            rec.handles = vec![handle.clone()];
-            rec.host = Some(host.clone());
-            rec.decision = Some("approved");
-            rec.channel = Some("terminal");
-            shared.write_vault(st, &rec, |v| {
-                let r = v
-                    .index
-                    .get_mut(&handle)
-                    .ok_or_else(|| Error::NotFound(handle.clone()))?;
-                if !r.hosts.contains(&host) {
-                    r.hosts.push(host.clone());
-                }
-                Ok(crate::vault::Prev::Keep)
-            })?;
-            if let Some(g) = st.grants.get_mut(pos) {
-                g.state = GState::Consumed;
-            }
-            return Ok(());
-        }
-        let mut rec = st.grant_record(g, "approve", "approved");
-        rec.channel = Some("terminal");
-        st.audit(&shared.dirs, &rec)?;
-        let g = st.grants.get_mut(pos).ok_or(Error::Internal(144))?;
-        g.state = GState::Approved;
-        // the approved grant waits for its run for at most another queue lifetime
-        g.created = super::clock::Deadline::after(grant::QUEUE_LIFE);
-        Ok(())
+        approve_pending(shared, st, &a.id, &a.key, a.remember, "terminal")
     });
     match r {
         Some(Ok(())) => {
@@ -509,6 +467,87 @@ fn approve(shared: &Shared, s: &mut UnixStream, payload: &[u8], nb: &[u8], nc: &
         }
         Some(Err(e)) => send_error(s, &e),
         None => {}
+    }
+}
+
+/// Approve a pending grant after an approval the broker itself observed (`channel`: `terminal` after a passphrase
+/// proof, `native` after a native UV prompt it raised). `key` is the grant key the human was shown: a different
+/// key means the request changed. A host request stores the host (audited vault write) and is consumed; a command
+/// grant is audited, then marked approved. The caller notifies `decided`.
+pub(super) fn approve_pending(
+    shared: &Shared,
+    st: &mut super::State,
+    id: &[u8],
+    key: &[u8; 32],
+    remember: bool,
+    channel: &'static str,
+) -> Result<(), Error> {
+    let pos = st
+        .grants
+        .iter()
+        .position(|g| {
+            crypto::ct_eq(&g.id, id) && g.state == GState::Pending && !g.created.expired()
+        })
+        .ok_or(Error::Policy(PolicyMsg::QueueTimeout))?;
+    let g = st.grants.get(pos).ok_or(Error::Internal(144))?;
+    if !crypto::ct_eq(&g.key, key) {
+        return Err(Error::Policy(PolicyMsg::Changed));
+    }
+    if remember && g.unbound {
+        return Err(Error::Policy(PolicyMsg::NoRemember));
+    }
+    // a host approval stores the host for the handle (audited vault write); it is never run (ADR 0022 C1c)
+    if let Some(host) = g.host.clone() {
+        let handle = g.handles.first().cloned().ok_or(Error::Internal(154))?;
+        let mut rec = crate::vault::audit::Record::new("host_allow");
+        rec.handles = vec![handle.clone()];
+        rec.host = Some(host.clone());
+        rec.decision = Some("approved");
+        rec.channel = Some(channel);
+        shared.write_vault(st, &rec, |v| {
+            let r = v
+                .index
+                .get_mut(&handle)
+                .ok_or_else(|| Error::NotFound(handle.clone()))?;
+            if !r.hosts.contains(&host) {
+                r.hosts.push(host.clone());
+            }
+            Ok(crate::vault::Prev::Keep)
+        })?;
+        if let Some(g) = st.grants.get_mut(pos) {
+            g.state = GState::Consumed;
+        }
+        return Ok(());
+    }
+    let mut rec = st.grant_record(g, "approve", "approved");
+    rec.channel = Some(channel);
+    st.audit(&shared.dirs, &rec)?;
+    let g = st.grants.get_mut(pos).ok_or(Error::Internal(144))?;
+    g.state = GState::Approved;
+    // the approved grant waits for its run for at most another queue lifetime
+    g.created = super::clock::Deadline::after(grant::QUEUE_LIFE);
+    Ok(())
+}
+
+/// Deny one pending grant after a human said no at a native prompt (audited; the caller notifies `decided`).
+pub(super) fn deny_pending(
+    shared: &Shared,
+    st: &mut super::State,
+    id: &[u8],
+    channel: &'static str,
+) {
+    if let Some(g) = st
+        .grants
+        .iter_mut()
+        .find(|g| crypto::ct_eq(&g.id, id) && g.state == GState::Pending)
+    {
+        g.state = GState::Denied;
+    }
+    if let Some(g) = st.grants.iter().find(|g| crypto::ct_eq(&g.id, id)) {
+        let mut rec = st.grant_record(g, "deny", "denied");
+        rec.channel = Some(channel);
+        // denial only removes capability, so a failed audit append doesn't undo it
+        let _ = st.audit(&shared.dirs, &rec);
     }
 }
 
@@ -644,7 +683,7 @@ pub fn store_capture(shared: &Shared, h: &str, value: &crate::crypto::Secret) ->
 
 /// The custody proxy's live host check (ADR 0022 C1c): approved now, or queue "allow handle → host?" and say no.
 pub fn check_host(shared: &Shared, handle: &str, host: &str) -> bool {
-    with_state(shared, |st| {
+    let approved = with_state(shared, |st| {
         if st
             .vault
             .index
@@ -659,7 +698,12 @@ pub fn check_host(shared: &Shared, handle: &str, host: &str) -> bool {
         }
         false
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if !approved {
+        // wakes the native approval queue for the request just queued
+        shared.decided.notify_all();
+    }
+    approved
 }
 
 /// `Run{grant_id}`: consume an approved grant and execute the command stored in it.

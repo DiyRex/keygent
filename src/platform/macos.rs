@@ -250,3 +250,146 @@ pub(super) fn clipboard_clear_if_ours(token: u64, _text: &str) -> Result<()> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------- user verification (native approval, SPEC §4.3)
+//
+// `-[LAContext evaluatePolicy:localizedReason:reply:]` with `LAPolicyDeviceOwnerAuthentication` (Touch ID, Apple
+// Watch or the login password). Run only in the short-lived `keygent __uv` helper, never in the broker: loading
+// LocalAuthentication pulls in Foundation (~5–7 MB RSS, see above). The reply block is a hand-built Clang block
+// literal (the documented ABI: isa, flags, reserved, invoke, descriptor, captures); LocalAuthentication copies it to
+// the heap, which copies `descriptor.size` bytes including our captured token. Verified from a `setsid` process with
+// no tty and an empty environment on macOS 26 (spike 06): the prompt is raised and `invalidate` cancels it (-9).
+
+use super::Uv;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+const LA_POLICY_DEVICE_OWNER_AUTHENTICATION: isize = 2;
+const LA_ERROR_AUTHENTICATION_FAILED: isize = -1;
+const LA_ERROR_USER_CANCEL: isize = -2;
+
+/// The reply: (request token, success, LAError code).
+static REPLY: Mutex<Option<(u64, bool, isize)>> = Mutex::new(None);
+static REPLIED: Condvar = Condvar::new();
+
+#[repr(C)]
+struct BlockDescriptor {
+    reserved: usize,
+    size: usize,
+}
+
+#[repr(C)]
+struct ReplyBlock {
+    isa: *const c_void,
+    flags: i32,
+    reserved: i32,
+    invoke: unsafe extern "C" fn(*mut ReplyBlock, u8, Id),
+    descriptor: *const BlockDescriptor,
+    token: u64,
+}
+
+static REPLY_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<ReplyBlock>(),
+};
+
+/// `^(BOOL success, NSError *error)`, called once on a LocalAuthentication queue.
+unsafe extern "C" fn reply_invoke(block: *mut ReplyBlock, ok: u8, err: Id) {
+    let code = if err.is_null() {
+        0
+    } else {
+        // SAFETY: `err` is a live NSError for the duration of the call; -code takes no arguments, returns NSInteger.
+        objc().map_or(0, |o| unsafe { o.send0_int(err, c"code") })
+    };
+    // SAFETY: `block` is the heap copy of our ReplyBlock, alive for the call.
+    let token = unsafe { (*block).token };
+    let mut r = REPLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *r = Some((token, ok != 0, code));
+    REPLIED.notify_all();
+}
+
+pub(super) fn user_verify(reason: &str, cancelled: &dyn Fn() -> bool) -> Uv {
+    let Ok(o) = objc() else {
+        return Uv::Unavailable;
+    };
+    // SAFETY: dlopen of a system framework by absolute path; the handle is kept for the (short) process lifetime.
+    let la = unsafe {
+        libc::dlopen(
+            c"/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication"
+                .as_ptr(),
+            libc::RTLD_LAZY,
+        )
+    };
+    // SAFETY: RTLD_DEFAULT lookup of the block runtime's stack-block class (libSystem, always loaded).
+    let stack_isa = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"_NSConcreteStackBlock".as_ptr()) };
+    if la.is_null() || stack_isa.is_null() {
+        return Uv::Unavailable;
+    }
+    let token = u64::from(std::process::id());
+    // SAFETY: documented LAContext selectors, each called through its exact prototype; the context and reason string
+    // are released at the end, everything autoreleased goes into our pool.
+    unsafe {
+        let pool = (o.pool_push)();
+        let r = (|| -> Result<Uv> {
+            let ctx = o.send0(o.send0(o.class(c"LAContext")?, c"alloc"), c"init");
+            if ctx.is_null() {
+                return Ok(Uv::Unavailable);
+            }
+            let text = o.nsstring(reason.as_bytes())?;
+            let mut block = ReplyBlock {
+                isa: stack_isa,
+                flags: 0,
+                reserved: 0,
+                invoke: reply_invoke,
+                descriptor: &REPLY_DESCRIPTOR,
+                token,
+            };
+            std::mem::transmute::<
+                *const c_void,
+                unsafe extern "C" fn(Id, Sel, isize, Id, *mut ReplyBlock),
+            >(o.msg)(
+                ctx,
+                o.sel(c"evaluatePolicy:localizedReason:reply:"),
+                LA_POLICY_DEVICE_OWNER_AUTHENTICATION,
+                text,
+                &mut block,
+            );
+            let mut invalidated = false;
+            let mut give_up = None;
+            let reply = loop {
+                let g = REPLY
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (mut g, _) = REPLIED
+                    .wait_timeout(g, Duration::from_millis(100))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(r) = g.take().filter(|r| r.0 == token) {
+                    break Some(r);
+                }
+                drop(g);
+                if !invalidated && cancelled() {
+                    // -invalidate: void, no arguments; the pending evaluation replies with LAErrorAppCancel
+                    let _ = o.send0(ctx, c"invalidate");
+                    invalidated = true;
+                    give_up = std::time::Instant::now().checked_add(Duration::from_secs(3));
+                }
+                if give_up.is_some_and(|t| std::time::Instant::now() > t) {
+                    break None;
+                }
+            };
+            let _ = o.send0(text, c"release");
+            let _ = o.send0(ctx, c"release");
+            Ok(match reply {
+                Some((_, true, _)) if !invalidated => Uv::Approved,
+                Some((_, false, LA_ERROR_USER_CANCEL | LA_ERROR_AUTHENTICATION_FAILED)) => {
+                    Uv::Denied
+                }
+                _ => Uv::Unavailable,
+            })
+        })();
+        (o.pool_pop)(pool);
+        r.unwrap_or(Uv::Unavailable)
+    }
+}

@@ -35,7 +35,7 @@ Raw data and method: [spikes/03-dep-sizes.md](spikes/03-dep-sizes.md). "Proposal
 | CLI parsing | `lexopt` 0.3.2 | 10.8 KB | hand-roll (fixed command set). `lexopt` is acceptable if the parser grows |
 | Unix FFI | `libc` 0.2.191 | ~2 KB (scales with calls) | accept |
 | Windows FFI | `windows-sys` 0.61.2 | **not measured** (needs a Windows host) | expected ≈ `libc`; measure in the Windows spike with the real call set (named pipes, DACLs, VirtualLock, Job Objects, mitigations, console, DPAPI, Credential Manager, clipboard, toast). The full WinRT `windows` crate stays out; Windows Hello via minimal hand-written COM or NCrypt, per the spike |
-| macOS LocalAuthentication | `objc2` 0.6.5 + `objc2-foundation` 0.3.2 + `objc2-local-authentication` 0.3.2 | ≤ 17.5 KB (Mach-O, page-quantized) | accept, macOS-only target dep |
+| macOS LocalAuthentication | `objc2` 0.6.5 + `objc2-foundation` 0.3.2 + `objc2-local-authentication` 0.3.2 | ≤ 17.5 KB (Mach-O, page-quantized); +1.3 KB in spike 06 | **not used**: Foundation in the broker costs 5–7 MB RSS (over budget). The prompt runs in the `keygent __uv` helper through `dlopen` + `objc_msgSend` ([ADR 0024](adr/0024-native-approval-macos.md)) |
 | Passphrase wordlist + common passwords | EFF large list (~60 KB) + top-10k (~80 KB), embedded | 143.6 KB (= data size) | accept |
 | Linux Secret Service, clipboard, notifications | spawn `secret-tool` / `wl-copy` / `notify-send` at fixed paths | 0 | as planned, no crate |
 | SBOM | `cargo-cyclonedx` (release CI only) | 0 (not linked) | as planned |

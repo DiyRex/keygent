@@ -14,6 +14,7 @@ pub mod endpoint;
 pub mod grant;
 pub mod limits;
 pub mod log;
+mod native;
 pub mod proxy;
 pub mod run;
 mod server;
@@ -196,7 +197,7 @@ pub struct Shared {
     /// PATH captured at unseal: executable resolution and the child's PATH (SPEC §5.5.2).
     pub path: String,
     pub sock: std::path::PathBuf,
-    /// Signalled (with `state`) whenever a grant is approved or denied.
+    /// Signalled (with `state`) whenever a grant is created, approved or denied (waiters and the native queue).
     pub decided: Condvar,
     /// Session ids of active runs; sealing kills them.
     pub runs: Mutex<Vec<i32>>,
@@ -542,7 +543,7 @@ fn spawn_watchers(shared: &Arc<Shared>) -> bool {
                 }
             }
         });
-    signals.is_ok() && timers.is_ok()
+    signals.is_ok() && timers.is_ok() && native::spawn(shared)
 }
 
 /// Verify the broker's handshake proof with keys the CLI derived locally (auth flows; SPEC §5.5.1).

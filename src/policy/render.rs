@@ -156,6 +156,66 @@ pub fn render_for_approval(r: &RenderInput<'_>) -> String {
     o
 }
 
+/// Longest command the native prompt may show (SPEC §5.5.2): anything longer is approved in terminal or console.
+pub const NATIVE_MAX_COMMAND: usize = 200;
+
+/// What a native prompt approves.
+pub enum NativeRequest<'a> {
+    Command {
+        handles: &'a [String],
+        command: &'a str,
+        cwd: &'a str,
+    },
+    Host {
+        handle: &'a str,
+        host: &'a str,
+    },
+}
+
+/// The one-line reason text of a native prompt (macOS shows it as "keygent is trying to <text>"), or `None` when
+/// the request must be approved in terminal or console: the command is longer than 200 chars, or the command or cwd
+/// would need escapes. The text is plain ASCII by construction, ends with the same grant-key prefix
+/// `keygent pending` shows, and says how many other requests wait.
+pub fn render_native(
+    req: &NativeRequest<'_>,
+    grant_key: &[u8; 32],
+    others_pending: usize,
+) -> Option<String> {
+    let mut o = match req {
+        NativeRequest::Command {
+            handles,
+            command,
+            cwd,
+        } => {
+            let (cmd, f1) = escape(command);
+            let (dir, f2) = escape(cwd);
+            if f1 || f2 || cmd.contains('\n') || command.len() > NATIVE_MAX_COMMAND {
+                return None;
+            }
+            let names = handles.join(", ");
+            if escape(&names).1 {
+                return None;
+            }
+            format!("use {names} to run: {cmd}  (in {dir})")
+        }
+        NativeRequest::Host { handle, host } => {
+            if escape(handle).1 || escape(host).1 {
+                return None;
+            }
+            format!("let {handle} be sent to https://{host} by the custody proxy from now on")
+        }
+    };
+    let _ = write!(o, "  [grant {}]", hex8(grant_key));
+    match others_pending {
+        0 => {}
+        1 => o.push_str(" (1 other request pending)"),
+        n => {
+            let _ = write!(o, " ({n} other requests pending)");
+        }
+    }
+    Some(o)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +279,35 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want}:\n{text}");
         }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "tests: a panic is the failure report")]
+    fn native_text_is_short_plain_and_refuses_what_it_cannot_show() {
+        let key = [0xab; 32];
+        let h = ["do/token".to_owned()];
+        let cmd = |c: &'static str| NativeRequest::Command {
+            handles: &h,
+            command: c,
+            cwd: "/Users/me/proj",
+        };
+        assert_eq!(
+            render_native(&cmd("doctl compute droplet list"), &key, 2).unwrap(),
+            "use do/token to run: doctl compute droplet list  (in /Users/me/proj)  [grant abababab] (2 other requests pending)"
+        );
+        for bad in ["echo a\nb", "echo caf\u{e9}", "echo \u{202e}x"] {
+            assert!(render_native(&cmd(bad), &key, 0).is_none(), "{bad:?}");
+        }
+        let long: &'static str = Box::leak("x".repeat(NATIVE_MAX_COMMAND + 1).into_boxed_str());
+        assert!(render_native(&cmd(long), &key, 0).is_none());
+        let host = NativeRequest::Host {
+            handle: "do/token",
+            host: "api.digitalocean.com",
+        };
+        assert!(
+            render_native(&host, &key, 0)
+                .unwrap()
+                .starts_with("let do/token be sent to https://api.digitalocean.com")
+        );
     }
 }

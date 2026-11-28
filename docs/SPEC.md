@@ -159,7 +159,9 @@ must not import them. A CI lint (`cargo deny`-style import check, a simple `grep
 ### 4.3 Native approval prompt implementation (no heavy dependencies)
 
 - **macOS:** `LAContext.evaluatePolicy(.deviceOwnerAuthentication, localizedReason:)` called through the Objective-C runtime
-  (`objc2` + `objc2-local-authentication`; size measured in Phase 0). Result is a local boolean observed **in the broker process**.
+  (`dlopen` + `objc_msgSend`, no crate) in a short-lived helper the broker spawns (`keygent __uv`). Loading Foundation would
+  cost the broker 5–7 MB RSS. The broker trusts only its own child's answer over the pipe it created
+  ([ADR 0024](adr/0024-native-approval-macos.md)).
 - **Windows (Phase 0 pass/fail):** the prompt **must show per-request text**. `NCRYPT_UI_POLICY` is a key property set at creation, so a
   long-lived Passport KSP key can't do that, and any same-user process could raise the same dialog. Candidates for the spike:
   `UserConsentVerifier.RequestVerificationForWindowAsync` (per-call message, via minimal hand-written WinRT/COM bindings, no `windows`
@@ -875,3 +877,4 @@ broker unredacted. **Chain composer:** keygent wrapping another tool's hook so t
 | 178 | Linux broker RSS 5.55 MiB on a glibc build (budget 5 MB) | Budget and injection defence apply to the static musl build that ships (2.61 MiB); source installs on Linux use the musl target (§12, PLATFORMS, README) |
 | 179 | Agents run tools many times; per-command approval is impractical, and leases leave a T2 value leak | **Credential custody** for single-line values (default): the child gets a format-preserving dummy, a broker proxy adds the value only toward hosts the human approved (`edit --allow-host`); custody-only commands need no per-command approval. Non-HTTP secrets use `--no-custody` and approval ([ADR 0022](adr/0022-credential-custody-multi-cloud.md)) |
 | 180 | Custody (TLS client) left 39 KB under the 2 MB cap; C2–C5 need more | Hard cap raised to **3 MB** per target, target 2 MB (owner decision); RSS and latency budgets unchanged ([ADR 0023](adr/0023-binary-size-budget.md)) |
+| 181 | Native UV from the broker: `objc2` puts Foundation (5–7 MB RSS) into the broker; native prompts are bound-only, but no run is bound yet | macOS prompt runs in a broker-spawned `keygent __uv` helper (`dlopen`, no crate), raised FIFO and at most one per 30 s. It covers custody first-use host approvals now, and command grants once grammars mark them bound ([ADR 0024](adr/0024-native-approval-macos.md)) |

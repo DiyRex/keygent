@@ -42,7 +42,7 @@ Decisions: [ADR 0006](adr/0006-cross-platform.md). Every row is **verified in th
 | **Passphrase input** | `/dev/tty`, termios echo off | same | `CONIN$`, console mode without echo |
 | **Path canonicalization** | `realpath`, case-sensitive | `realpath`, case-insensitive | `GetFinalPathNameByHandleW`, case-insensitive, expand 8.3 names, strip `\\?\`, deny ADS |
 | **Output encodings** | UTF-8 | UTF-8 | UTF-8 + UTF-16LE |
-| **Native approval prompt** | none without root polkit policy → `keygent approve` / console | `LAContext.evaluatePolicy` (Touch ID / password) via `objc2`, broker reason text | **pending Phase 0 pass/fail** (needs per-request text: `UserConsentVerifier` or a per-grant Passport key); until then terminal + console only |
+| **Native approval prompt** | none without root polkit policy → `keygent approve` / console | `LAContext.evaluatePolicy` (Touch ID / password) in the broker-spawned `keygent __uv` helper, broker reason text ✓ ([ADR 0024](adr/0024-native-approval-macos.md)) | **pending Phase 0 pass/fail** (needs per-request text: `UserConsentVerifier` or a per-grant Passport key); until then terminal + console only |
 | **Reveal clipboard** (CLI) | `wl-copy` / X11 with `x-kde-passwordManagerHint=secret` | `NSPasteboard` + `org.nspasteboard.ConcealedType` | `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadToCloudClipboard=0` |
 | **Rollback tripwire** | `secret-tool` (Secret Service) if running, else owner-only file `~/.local/state/keygent/` (also holds the device pepper) | Keychain item | Credential Manager |
 | **Lock/sleep auto-seal** (Phase 6) | logind `Lock`, `PrepareForSleep` | `com.apple.screenIsLocked`, IOKit sleep | `WTS_SESSION_LOCK`, `PBT_APMSUSPEND` |
@@ -66,7 +66,7 @@ Decisions: [ADR 0006](adr/0006-cross-platform.md). Every row is **verified in th
 ## Spike checklist (Phase 0)
 
 - [ ] Claude Code on Windows: Bash tool shell, PowerShell tool, hook execution and quoting
-- [ ] LocalAuthentication and UserConsentVerifier from a windowless background process (fallback: helper process)
+- [ ] LocalAuthentication and UserConsentVerifier from a windowless background process (fallback: helper process) — macOS ✓ raised from a setsid process with an empty env; shipped as a helper for the RSS budget ([spike 06](spikes/06-native-uv-macos.md)); Windows open
 - [ ] `RLIMIT_MEMLOCK` defaults, `VirtualLock` working-set limits, macOS `mlock` limits for the secret arena — macOS ✓ unlimited, 256 MiB ok ([spike 04](spikes/04-platform-unix.md) §1); Linux desktop VM and Windows open
 - [ ] OWNER RIGHTS ACE stops same-user `WRITE_DAC` on the broker process
 - [ ] Which Windows mitigation policies break `std` or the CRT in the broker
