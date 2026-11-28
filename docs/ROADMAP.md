@@ -52,7 +52,7 @@ Every phase ends with tests **on Linux, macOS and Windows**, the leak suite, and
 - [ ] Hooks per ADR 0001 (capture real payloads for every *verify* item on 3 OSes); `onFailure` + `if` filter
 - [ ] PostToolUse: exact `updatedToolOutput` schema per built-in tool + golden tests per Claude Code version; `doctor` self-test
 - [ ] Read deny for Claude Code transcripts/history; prompt-paste → exposed flow
-- [ ] Chain composer (`--chain`, `integrate chain`), unchained-observer detection
+- [ ] Chain composer (`--chain`, `integrate chain`), unchained-observer detection — Bash PreToolUse chain done (S2); next, per [spike 07](spikes/07-lean-ctx-patterns.md): chain `observe` behind keygent's `prompt`/`post` hooks (top priority), chain read-matcher groups (`redirect`, `read-dedup`) behind the read-deny hook, cover `mcp__*` file/shell tools
 - [ ] Native approval prompts — macOS helper + FIFO queue done (S3, ADR 0024); Windows only if the Phase 0 per-request-text spike passed; desktop notification and the "approve in terminal or console" notice open
 - [ ] Policy modes incl. permissive-mode handling, denylist
 - [ ] `integrate claude`, `uninstall`, skill, `permissions.deny`, `doctor` + `--report`, `version`
@@ -88,6 +88,7 @@ See SPEC §14.
 - [ ] L1–L4 Approval leases for non-HTTP / `--no-custody` secrets ([ADR 0021](adr/0021-approval-leases.md))
 - [x] S2 Claude Code `PreToolUse` hook — `hook pre` + `integrate claude [--remove]`, contract re-verified on 2.1.332 by real runs (ADR 0001), co-installed Bash rewriters (lean-ctx) chained behind keygent (ADR 0002); other Phase 3 hooks remain
 - [x] S3 Native Touch ID approval on macOS — broker FIFO queue + `keygent __uv` helper (no crate, RSS budget), one prompt per 30 s, `channel: native` audit; covers custody first-use hosts now, command grants once bound ([ADR 0024](adr/0024-native-approval-macos.md), [spike 06](spikes/06-native-uv-macos.md))
+- [x] S3b Native approval on Linux desktops: fingerprint (`fprintd`) else the keygent passphrase in a `pinentry` dialog (broker-fetched text, session words, proof-verified); Windows Hello planned with the Windows layer ([ADR 0025](adr/0025-native-approval-linux-windows.md))
 - [ ] S4 Web console: loopback random port, passkeys (Touch ID / Windows Hello), write-only value entry, gated reveal, approvals (ADR 0005 amendment)
 
 **Env sets** ([ADR 0019](adr/0019-env-sets.md))

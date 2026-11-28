@@ -78,6 +78,8 @@ timeout is 10 s plus each chained hook's timeout (capped at 600 s).
 
 This is not a security boundary (ADR 0003): a chained hook is the user's own configuration, and the agent is the same OS
 user. Problem 2 (observers on prompts and tool output) is still open and lands with the Phase 3 `prompt`/`post` hooks.
+On the owner's machine lean-ctx also hooks file reads (`redirect`, `read-dedup`) and every session event; the follow-ups
+are listed in [spike 07](../spikes/07-lean-ctx-patterns.md).
 
 **Live check (2026-11-29, Claude Code 2.1.332, `claude -p --model haiku`, test-profile root, settings produced by
 `integrate claude` from a copy of the user's lean-ctx group, user settings excluded with `--setting-sources project,local`):**
