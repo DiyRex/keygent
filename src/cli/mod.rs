@@ -11,6 +11,8 @@ mod grants;
 #[cfg(unix)]
 mod hook;
 #[cfg(unix)]
+mod hook_events;
+#[cfg(unix)]
 mod integrate;
 mod recovery;
 #[cfg(unix)]
@@ -166,20 +168,31 @@ fn run(argv: &[String]) -> Result<()> {
             "keygent capture <handle> -- '<command>'",
         )?),
         #[cfg(unix)]
-        "hook" => match rest.first().map(String::as_str) {
-            Some("pre") => {
-                let mut chain = Vec::new();
-                let mut it = rest.iter().skip(1);
-                while let Some(flag) = it.next() {
-                    match (flag.as_str(), it.next()) {
-                        ("--chain", Some(spec)) => chain.push(spec.clone()),
-                        _ => return Err(Error::Usage("keygent hook pre [--chain '<hook json>']…")),
+        "hook" => {
+            let mut chain = Vec::new();
+            let mut it = rest.iter().skip(1);
+            while let Some(flag) = it.next() {
+                if flag == "--keep-empty" {
+                    continue; // recorded for `integrate --remove`; no effect at run time
+                }
+                match (flag.as_str(), it.next()) {
+                    ("--chain", Some(spec)) => chain.push(spec.clone()),
+                    _ => {
+                        return Err(Error::Usage(
+                            "keygent hook pre|prompt|post [--chain '<hook json>']…",
+                        ));
                     }
                 }
-                hook::pre(&chain)
             }
-            _ => Err(Error::Usage("keygent hook pre [--chain '<hook json>']…")),
-        },
+            match rest.first().map(String::as_str) {
+                Some("pre") => hook::pre(&chain),
+                Some("prompt") => hook_events::prompt(&chain),
+                Some("post") => hook_events::post(&chain),
+                _ => Err(Error::Usage(
+                    "keygent hook pre|prompt|post [--chain '<hook json>']…",
+                )),
+            }
+        }
         #[cfg(unix)]
         "integrate" => integrate::claude(Args::parse(
             &rest,

@@ -31,7 +31,8 @@ also lists `lean-ctx raw "cmd"`, `doctor` and `uninstall`.
 
 ## Where they collide (priority order)
 
-1. **`observe` sees every prompt and tool output** (verified). keygent redacts `keygent run` output in the broker
+1. **Done (ADR 0026):** `observe` on prompts and tool output and `read-dedup` now run behind `hook prompt`/`hook post`.
+   **`observe` sees every prompt and tool output** (verified). keygent redacts `keygent run` output in the broker
    before it ever reaches Claude Code, so that output is safe. Still exposed: a value pasted into a prompt, or a value
    in output that keygent didn't produce (for example `Read` of a plaintext `.env`). **Action:** finish the Phase 3
    `prompt` and `post` hooks and chain `observe` behind them, so lean-ctx only ever sees blocked or redacted payloads

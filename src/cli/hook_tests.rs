@@ -70,8 +70,11 @@ fn wrapper(_: &Value, payload: &str) -> Option<Ran> {
     ran(0, &out.compact())
 }
 
-fn hook() -> Vec<Value> {
-    vec![json::parse(br#"{"type":"command","command":"x"}"#).unwrap()]
+fn hook() -> Vec<Chained> {
+    vec![Chained {
+        matcher: Some("Bash|bash".into()),
+        hook: json::parse(br#"{"type":"command","command":"x"}"#).unwrap(),
+    }]
 }
 
 #[test]
@@ -163,7 +166,7 @@ fn chained_rewrite_that_drops_keygents_command_is_ignored() {
 #[test]
 fn decisions_combine_deny_over_ask_over_allow() {
     let i = input("ls");
-    let two = [hook(), hook()].concat();
+    let two: Vec<Chained> = hook().into_iter().chain(hook()).collect();
     let mut n = 0;
     let mut seq = |_: &Value, _: &str| {
         n += 1;
@@ -217,8 +220,10 @@ fn chained_failures_skip_unless_block_and_exit_2_blocks() {
         compose(&i, Own::Pass, &hook(), &mut |_, _| ran(2, "")),
         Out::Block("blocked by policy".into())
     );
-    let strict =
-        vec![json::parse(br#"{"type":"command","command":"x","onFailure":"block"}"#).unwrap()];
+    let strict = vec![Chained {
+        matcher: None,
+        hook: json::parse(br#"{"type":"command","command":"x","onFailure":"block"}"#).unwrap(),
+    }];
     assert!(matches!(
         compose(&i, Own::Pass, &strict, &mut |_, _| None),
         Out::Block(_)
@@ -247,4 +252,19 @@ fn run_spec_runs_exec_and_shell_forms_with_payload_on_stdin() {
 #[test]
 fn sh_quote_survives_single_quotes() {
     assert_eq!(sh_quote("/a b/it's"), r"'/a b/it'\''s'");
+}
+
+#[test]
+fn matchers_follow_claude_codes_rules() {
+    let m = |s: Option<&str>| Chained {
+        matcher: s.map(str::to_owned),
+        hook: Value::Null,
+    };
+    for all in [None, Some(""), Some("*"), Some(".*")] {
+        assert!(m(all).matches("Read") && m(all).matches("mcp__x__y"));
+    }
+    assert!(m(Some("Bash|bash")).matches("Bash") && !m(Some("Bash|bash")).matches("BashOutput"));
+    assert!(m(Some("Edit, Write")).matches("Write") && !m(Some("Edit, Write")).matches("Read"));
+    // a regex keygent doesn't evaluate never runs (integrate never chains one)
+    assert!(!m(Some("^Notebook")).matches("NotebookEdit"));
 }

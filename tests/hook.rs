@@ -138,7 +138,7 @@ fn integrate_installs_merges_and_removes_cleanly() {
     std::fs::write(dir.join("settings.json"), user).unwrap();
     let (code, _, err) = run(&root, &["integrate", "claude"], &[]);
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains("hook installed"), "{err}");
+    assert!(err.contains("hooks installed"), "{err}");
     let s = std::fs::read_to_string(dir.join("settings.json")).unwrap();
     assert!(
         s.contains("\"onFailure\": \"continue\"") && !s.contains("\"if\""),
@@ -249,7 +249,7 @@ fn integrate_chains_a_co_installed_bash_hook_and_restores_it() {
     let s = std::fs::read_to_string(dir.join("settings.json")).unwrap();
     assert_eq!(
         s.matches("\"matcher\"").count(),
-        1,
+        2,
         "lean-ctx moved behind keygent: {s}"
     );
     assert!(
@@ -272,4 +272,141 @@ fn integrate_chains_a_co_installed_bash_hook_and_restores_it() {
         user,
         "lean-ctx restored exactly"
     );
+}
+
+/// A key the generic detectors catch whether or not the vault is unsealed (split so no scanner flags this file).
+const GENERIC: &str = concat!("ghp_", "Zq7Xw2Rt9Ym4Lp6Ns8Kd3Hf5Jb1Vc0Ga2UeX");
+
+/// A chained observer stand-in that records the payload it was given.
+fn observer(root: &Root) -> (String, std::path::PathBuf) {
+    let seen = root.0.join("observer-seen.json");
+    let script = format!("cat > '{}'", seen.display());
+    let chain = format!(
+        r#"{{"at":0,"group":{{"matcher":".*","hooks":[{{"type":"command","command":"{}"}}]}}}}"#,
+        script.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    (chain, seen)
+}
+
+fn hook_event(root: &Root, sub: &str, chain: &str, payload: &str) -> (i32, String, String) {
+    hook_pre_with_sub(root, sub, &["--chain", chain], payload)
+}
+
+fn hook_pre_with_sub(
+    root: &Root,
+    sub: &str,
+    extra: &[&str],
+    payload: &str,
+) -> (i32, String, String) {
+    let args: Vec<&str> = ["hook", sub]
+        .iter()
+        .copied()
+        .chain(extra.iter().copied())
+        .collect();
+    let mut c = cmd(root, &args);
+    let mut child = c.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+    let o = child.wait_with_output().unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8(o.stdout).unwrap(),
+        String::from_utf8(o.stderr).unwrap(),
+    )
+}
+
+fn json_str(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+#[test]
+fn prompt_hook_blocks_vault_values_and_key_shapes_before_any_observer() {
+    let root = Root::new();
+    init(&root);
+    let c = canary();
+    assert_eq!(add(&root, "do/token", &c).0, 0);
+    let (chain, seen) = observer(&root);
+    let prompt = |p: &str| {
+        format!(
+            r#"{{"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/","prompt":"{}"}}"#,
+            json_str(p)
+        )
+    };
+
+    // sealed: vault values can't be matched, but a key-shaped token is still blocked locally
+    let (code, out, _) = hook_event(
+        &root,
+        "prompt",
+        &chain,
+        &prompt(&format!("deploy with {GENERIC}")),
+    );
+    assert_eq!(code, 0);
+    assert!(
+        out.contains(r#""decision":"block""#) && out.contains("suppressOriginalPrompt"),
+        "{out}"
+    );
+    assert!(!seen.exists(), "the observer never ran");
+
+    // unsealed: a pasted vault value is blocked, the observer still never runs
+    assert_eq!(unseal(&root, &[]).0, 0);
+    let (code, out, _) = hook_event(
+        &root,
+        "prompt",
+        &chain,
+        &prompt(&format!("here it is: {c}")),
+    );
+    assert_eq!(code, 0);
+    assert!(
+        out.contains(r#""decision":"block""#) && !out.contains(&c),
+        "{out}"
+    );
+    assert!(!seen.exists());
+
+    // a clean prompt reaches the observer unchanged, and keygent adds nothing of its own
+    let (code, out, _) = hook_event(&root, "prompt", &chain, &prompt("list my droplets"));
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert!(
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .contains("list my droplets")
+    );
+    // the human's explicit `!!` override goes through
+    let (_, out, _) = hook_event(&root, "prompt", &chain, &prompt(&format!("!! {GENERIC}")));
+    assert!(!out.contains("block"), "{out}");
+    assert_no_plaintext(&root, &c);
+}
+
+#[test]
+fn post_hook_redacts_tool_output_before_the_model_and_observers() {
+    let root = Root::new();
+    init(&root);
+    let c = canary();
+    assert_eq!(add(&root, "do/token", &c).0, 0);
+    assert_eq!(unseal(&root, &[]).0, 0);
+    let (chain, seen) = observer(&root);
+    // the shape Claude Code 2.1.332 sends for Read (captured live)
+    let payload = format!(
+        r#"{{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{{"file_path":"/p/.env"}},"tool_response":{{"type":"text","file":{{"filePath":"/p/.env","content":"DO_TOKEN={c}\nOTHER={GENERIC}\n","numLines":3,"startLine":1,"totalLines":3}}}}}}"#
+    );
+    let (code, out, _) = hook_event(&root, "post", &chain, &payload);
+    assert_eq!(code, 0);
+    assert!(!out.contains(&c) && !out.contains(GENERIC), "{out}");
+    assert!(
+        out.contains(r#""updatedToolOutput":{"type":"text","file":{"filePath":"/p/.env","content":"DO_TOKEN="#)
+            && out.contains(r#""numLines":3,"startLine":1,"totalLines":3}}"#),
+        "same shape, only the content string changed: {out}"
+    );
+    let got = std::fs::read_to_string(&seen).unwrap();
+    assert!(
+        !got.contains(&c) && !got.contains(GENERIC) && got.contains("DO_TOKEN="),
+        "{got}"
+    );
+    // clean output: no output of keygent's own, the observer still runs
+    std::fs::remove_file(&seen).unwrap();
+    let clean = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"ok","stderr":""}}"#;
+    let (code, out, _) = hook_event(&root, "post", &chain, clean);
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert!(seen.exists());
+    assert_no_plaintext(&root, &c);
 }

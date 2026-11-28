@@ -356,17 +356,32 @@ keygent integrate claude --project    # (planned) this repo only (.claude/settin
 keygent doctor                        # (planned) verify hooks, version support, vault state
 ```
 
-**Built today:** the `PreToolUse` · Bash hook. When the agent writes a command with `{{keygent:…}}`, the hook hands it to the
+**Built today:** three hooks.
+
+- `PreToolUse` · Bash (below).
+- `UserPromptSubmit`: a prompt containing one of your secrets, or anything shaped like a provider key, is blocked
+  before the model sees it. This works even while the vault is sealed, for key shapes. Start a prompt with `!!` to
+  send it anyway.
+- `PostToolUse`: every tool's output (Bash, Read, MCP, anything) is redacted before the model sees it, keeping the
+  output's exact shape.
+
+Verified live on Claude Code 2.1.332: a Read of a file holding a secret showed the model `‹keygent:handle›`, and the
+secret was absent from the session transcript ([ADR 0026](docs/adr/0026-prompt-and-post-hooks.md)). The prompt hook
+fails closed, so if the keygent binary goes missing, run `keygent integrate claude --remove` (or reinstall keygent)
+before your prompts work again.
+
+The Bash hook: when the agent writes a command with `{{keygent:…}}`, the hook hands it to the
 broker and rewrites it to `keygent run --grant <id>`; everything else passes untouched (zero tokens). Custody keys run with no
 prompt; other secrets wait for `keygent approve`. Your own Claude Code permission rules still judge the command the agent
 asked for, because the hook returns no permission decision. A sealed vault or a policy refusal blocks the command with
 keygent's one-line reason. Verified on Claude Code 2.1.332 ([ADR 0001](docs/adr/0001-hook-contract.md)).
 
-If another tool already rewrites Bash commands (lean-ctx, for example), `integrate claude` moves its hook behind keygent's. keygent
-rewrites first, then that tool wraps the result, so neither rewrite is lost; `--remove` puts it back where it was
-([ADR 0002](docs/adr/0002-lean-ctx-composition.md)).
+If other tools hook the same events (lean-ctx's command rewriter, its prompt and output `observe`, its Read cache, or any
+other), `integrate claude` moves their hooks behind keygent's. keygent runs first: it rewrites, blocks or redacts, then
+hands those tools only the safe version, so they can't record a secret keygent caught. `--remove` puts every hook back
+where it was ([ADR 0002](docs/adr/0002-lean-ctx-composition.md), [ADR 0026](docs/adr/0026-prompt-and-post-hooks.md)).
 
-The full set below lands with Phase 3:
+The full Phase 3 set (the rows not listed as built above are planned):
 
 | Hook | What it does |
 |---|---|

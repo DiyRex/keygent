@@ -73,6 +73,13 @@ with a throwaway hook passed through `--settings`, which leaves the user's setti
   **no** permission decision, so the user's own rules keep judging what the agent asked for;
 - on refusal, returns `deny` with keygent's line.
 
+**PostToolUse and UserPromptSubmit (2026-11-29, 2.1.332, real runs, ADR 0026).** `updatedToolOutput` with the tool's
+own JSON (only strings changed) is applied for Bash and Read. The captured shapes are Bash
+`{stdout, stderr, interrupted, isImage, noOutputExpected}` and Read `{type, file{filePath, content, numLines, startLine,
+totalLines}}`. A prompt block with `suppressOriginalPrompt` stops the model. With keygent's hooks, the canary was absent
+from both session transcripts. This settles finding 4 (a shape that matches is applied) and supersedes the golden-schema
+plan.
+
 `integrate claude` installs:
 - one `PreToolUse` group with matcher `Bash`;
 - **no `if` filter** (see above): `hook pre` exits silently for commands without a placeholder;

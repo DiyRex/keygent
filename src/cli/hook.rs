@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 const CHAIN_TIMEOUT_DEFAULT: u64 = 60;
 const CHAIN_TIMEOUT_MAX: u64 = 600;
 /// Top-level hook output fields Claude Code documents for every event (hooks reference, checked on 2.1.332).
-const COMMON_FIELDS: [&str; 4] = ["continue", "stopReason", "suppressOutput", "systemMessage"];
+pub(super) const COMMON_FIELDS: [&str; 4] =
+    ["continue", "stopReason", "suppressOutput", "systemMessage"];
 
 /// Single-quote for POSIX `sh`.
 fn sh_quote(s: &str) -> String {
@@ -86,14 +87,150 @@ fn own_step(input: &Value, grant: impl FnOnce(&str, &str) -> Result<String>) -> 
 
 /// What a chained hook returned.
 pub(super) struct Ran {
-    code: Option<i32>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub(super) code: Option<i32>,
+    pub(super) stdout: Vec<u8>,
+    pub(super) stderr: Vec<u8>,
+}
+
+/// One hook moved behind keygent by `integrate claude`, with the matcher of the group it came from.
+pub(super) struct Chained {
+    pub(super) matcher: Option<String>,
+    pub(super) hook: Value,
+}
+
+impl Chained {
+    /// Claude Code's matcher rules (hooks docs, verified 2026-11-29): `*`, empty or absent match everything; only
+    /// letters, digits, `_`, `-`, spaces, `,` and `|` = a list of exact names; anything else is a regex, of which
+    /// keygent understands only `.*` (`integrate` never chains another regex).
+    pub(super) fn matches(&self, tool: &str) -> bool {
+        match self.matcher.as_deref().map(str::trim) {
+            None | Some("" | "*" | ".*") => true,
+            Some(m)
+                if m.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_- ,|".contains(&b)) =>
+            {
+                m.split(['|', ',']).any(|n| n.trim() == tool)
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// Parse `--chain '{"at":<index>,"group":<settings.json group>}'` args (written by `integrate claude`).
+pub(super) fn parse_chain(chain: &[String]) -> Result<Vec<Chained>> {
+    let mut out = Vec::new();
+    for s in chain {
+        let group = json::parse(s.as_bytes()).and_then(|c| c.get("group").cloned());
+        let matcher = group
+            .as_ref()
+            .and_then(|g| g.get("matcher"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        match group.as_ref().and_then(|g| g.get("hooks")) {
+            Some(Value::Arr(hs)) => out.extend(hs.iter().map(|h| Chained {
+                matcher: matcher.clone(),
+                hook: h.clone(),
+            })),
+            _ => {
+                return Err(Error::Usage(
+                    "keygent hook <event> [--chain '<hook json>']…",
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Read the hook payload from stdin (capped). `None` = unreadable.
+pub(super) fn read_input() -> Result<Option<Value>> {
+    let mut buf = Vec::new();
+    std::io::stdin()
+        .take(
+            u64::try_from(json::MAX_INPUT)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        )
+        .read_to_end(&mut buf)?;
+    Ok(json::parse(&buf))
+}
+
+/// Print the result and exit the way Claude Code expects (0 + JSON, or 2 + stderr).
+pub(super) fn emit(out: Out) -> Result<()> {
+    match out {
+        Out::Json(Some(v)) => {
+            let _ = writeln!(std::io::stdout(), "{}", v.compact());
+            Ok(())
+        }
+        Out::Json(None) => Ok(()),
+        Out::Block(msg) => {
+            let _ = write!(std::io::stderr(), "{msg}");
+            Err(Error::Exit(2))
+        }
+    }
+}
+
+/// One chained hook's parsed result.
+pub(super) enum Step {
+    /// Nothing usable (failed and not `onFailure: block`, empty or non-JSON stdout).
+    Skip,
+    /// Exit 2 (or a failure with `onFailure: block`): block with this stderr.
+    Block(String),
+    /// Plain (non-JSON) stdout: context for `UserPromptSubmit`, ignored elsewhere.
+    Text(String),
+    Json(Value),
+}
+
+/// Run one chained hook on `payload` and classify its result.
+pub(super) fn step(
+    spec: &Value,
+    payload: &Value,
+    run: &mut dyn FnMut(&Value, &str) -> Option<Ran>,
+) -> Step {
+    let block_on_failure = spec.get("onFailure").and_then(Value::as_str) == Some("block");
+    let Some(ran) = run(spec, &payload.compact()) else {
+        return if block_on_failure {
+            Step::Block(
+                "keygent: a chained hook failed to run — run 'keygent integrate claude' again"
+                    .into(),
+            )
+        } else {
+            Step::Skip
+        };
+    };
+    match ran.code {
+        Some(0) => {}
+        Some(2) => return Step::Block(String::from_utf8_lossy(&ran.stderr).into_owned()),
+        _ if block_on_failure => {
+            return Step::Block(String::from_utf8_lossy(&ran.stderr).into_owned());
+        }
+        _ => return Step::Skip,
+    }
+    let text = String::from_utf8_lossy(&ran.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return Step::Skip;
+    }
+    match json::parse(text.as_bytes()) {
+        Some(v) => Step::Json(v),
+        None => Step::Text(text.to_owned()),
+    }
+}
+
+/// Documented common top-level fields of a chained result (see `COMMON_FIELDS`).
+pub(super) fn common_fields(v: &Value, extra: &mut Vec<(String, Value)>) {
+    if let Value::Obj(m) = v {
+        for (k, x) in m {
+            if COMMON_FIELDS.contains(&k.as_str()) {
+                extra.retain(|(e, _)| e != k);
+                extra.push((k.clone(), x.clone()));
+            }
+        }
+    }
 }
 
 /// The result of the whole chain.
 #[derive(Debug, PartialEq, Eq)]
-enum Out {
+pub(super) enum Out {
     /// Print this JSON (or nothing), exit 0.
     Json(Option<Value>),
     /// Exit 2 with this stderr: a chained hook blocked the call.
@@ -113,7 +250,7 @@ fn rank(d: &str) -> u8 {
 fn compose(
     input: &Value,
     own: Own,
-    chain: &[Value],
+    chain: &[Chained],
     run: &mut dyn FnMut(&Value, &str) -> Option<Ran>,
 ) -> Out {
     let (mut tool_input, keep) = match own {
@@ -121,49 +258,26 @@ fn compose(
         Own::Rewrite(ti, cmd) => (Some(ti), Some(cmd)),
         Own::Pass => (None, None),
     };
+    let tool = input
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let mut decision: Option<(String, Option<Value>)> = None;
     let mut context: Vec<String> = Vec::new();
     let mut extra: Vec<(String, Value)> = Vec::new();
-    for spec in chain {
+    for c in chain.iter().filter(|c| c.matches(tool)) {
         let mut payload = input.clone();
         if let Some(ti) = &tool_input {
             payload.set("tool_input", ti.clone());
         }
-        let block_on_failure = spec.get("onFailure").and_then(Value::as_str) == Some("block");
-        let Some(ran) = run(spec, &payload.compact()) else {
-            if block_on_failure {
-                return Out::Block(
-                    "keygent: a chained hook failed to run — run 'keygent integrate claude' again"
-                        .into(),
-                );
-            }
-            continue;
+        let v = match step(&c.hook, &payload, run) {
+            Step::Skip | Step::Text(_) => continue,
+            Step::Block(msg) => return Out::Block(msg),
+            Step::Json(v) => v,
         };
-        match ran.code {
-            Some(0) => {}
-            Some(2) => return Out::Block(String::from_utf8_lossy(&ran.stderr).into_owned()),
-            _ if block_on_failure => {
-                return Out::Block(String::from_utf8_lossy(&ran.stderr).into_owned());
-            }
-            _ => continue,
-        }
-        let text = String::from_utf8_lossy(&ran.stdout);
-        if text.trim().is_empty() {
-            continue;
-        }
-        let Some(v) = json::parse(text.trim().as_bytes()) else {
-            continue; // plain-text stdout from a hook that exits 0 is context-free noise for PreToolUse
-        };
-        if let Value::Obj(m) = &v {
-            for (k, x) in m {
-                // only Claude Code's documented common fields: undocumented ones (lean-ctx's `modifiedArgs`,
-                // `updated_input`) can carry a command, and must not bring back a rewrite keygent refused
-                if COMMON_FIELDS.contains(&k.as_str()) {
-                    extra.retain(|(e, _)| e != k);
-                    extra.push((k.clone(), x.clone()));
-                }
-            }
-        }
+        // only Claude Code's documented common fields: undocumented ones (lean-ctx's `modifiedArgs`,
+        // `updated_input`) can carry a command, and must not bring back a rewrite keygent refused
+        common_fields(&v, &mut extra);
         let Some(hso) = v.get("hookSpecificOutput") else {
             continue;
         };
@@ -217,7 +331,7 @@ fn compose(
 
 /// Run one chained command hook (`{type,command,args?,timeout?,…}` as in settings.json) with `payload` on stdin:
 /// exec form when it has `args`, else `sh -c` like Claude Code. `None` = it could not be started or timed out.
-fn run_spec(hook: &Value, payload: &str) -> Option<Ran> {
+pub(super) fn run_spec(hook: &Value, payload: &str) -> Option<Ran> {
     let command = hook.get("command").and_then(Value::as_str)?;
     let mut c = match hook.get("args") {
         Some(Value::Arr(args)) => {
@@ -291,27 +405,11 @@ fn run_spec(hook: &Value, payload: &str) -> Option<Ran> {
 }
 
 pub fn pre(chain: &[String]) -> Result<()> {
-    // each `--chain` is `{"at":<index>,"group":<settings.json group>}` written by `integrate claude`
-    let mut hooks = Vec::new();
-    for s in chain {
-        let group = json::parse(s.as_bytes()).and_then(|c| c.get("group").cloned());
-        match group.as_ref().and_then(|g| g.get("hooks")) {
-            Some(Value::Arr(hs)) => hooks.extend(hs.iter().cloned()),
-            _ => return Err(Error::Usage("keygent hook pre [--chain '<hook json>']…")),
-        }
-    }
-    let mut buf = Vec::new();
-    std::io::stdin()
-        .take(
-            u64::try_from(json::MAX_INPUT)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1),
-        )
-        .read_to_end(&mut buf)?;
-    let Some(input) = json::parse(&buf) else {
-        let out = deny("keygent: unreadable hook input — run 'keygent doctor'");
-        let _ = writeln!(std::io::stdout(), "{}", out.compact());
-        return Ok(());
+    let chain = parse_chain(chain)?;
+    let Some(input) = read_input()? else {
+        return emit(Out::Json(Some(deny(
+            "keygent: unreadable hook input — run 'keygent doctor'",
+        ))));
     };
     let launcher = std::env::current_exe().map_err(|_| Error::Internal(160))?;
     let launcher = launcher.to_str().ok_or(Error::Internal(161))?.to_owned();
@@ -320,17 +418,7 @@ pub fn pre(chain: &[String]) -> Result<()> {
         let (id, _state) = create_grant(&d, command, cwd, None, None)?;
         Ok(format!("{} run --grant {}", sh_quote(&launcher), hex(&id)))
     });
-    match compose(&input, own, &hooks, &mut run_spec) {
-        Out::Json(Some(v)) => {
-            let _ = writeln!(std::io::stdout(), "{}", v.compact());
-            Ok(())
-        }
-        Out::Json(None) => Ok(()),
-        Out::Block(msg) => {
-            let _ = write!(std::io::stderr(), "{msg}");
-            Err(Error::Exit(2))
-        }
-    }
+    emit(compose(&input, own, &chain, &mut run_spec))
 }
 
 #[cfg(test)]
