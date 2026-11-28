@@ -650,6 +650,31 @@ fn broker_seals_on_ttl_signal_and_tamper() {
     );
 }
 
+/// Unsealing right after a seal: the old broker removes its socket (so `ls` already says sealed) a moment before it
+/// exits and frees its lock; `unseal` must wait for that instead of starting a broker that quits as "already running".
+#[test]
+fn unseal_right_after_a_seal_always_starts_a_broker() {
+    let root = Root::new();
+    init(&root);
+    assert_eq!(add(&root, "a/b", &canary()).0, 0);
+    for round in 0..5 {
+        let (code, _, err) = unseal(&root, &[]);
+        assert_eq!(code, 0, "round {round}: {err}");
+        let pid = broker_pid(&root);
+        assert!(
+            std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            wait_until(|| run(&root, &["ls"], &[]).0 == 78),
+            "round {round}: sealed"
+        );
+    }
+}
+
 #[test]
 fn fake_broker_is_refused() {
     use std::os::unix::fs::PermissionsExt;

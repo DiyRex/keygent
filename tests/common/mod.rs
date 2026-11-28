@@ -85,6 +85,8 @@ pub struct Session {
     pub err: Arc<Mutex<Vec<u8>>>,
     pub out: Arc<Mutex<Vec<u8>>>,
     pub seen: usize,
+    /// One message per pipe when its reader hit EOF (`finish` waits for both: no output lost under load).
+    drained: std::sync::mpsc::Receiver<()>,
 }
 
 impl Session {
@@ -96,6 +98,7 @@ impl Session {
         let stdin = child.stdin.take();
         let err = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::new(Mutex::new(Vec::new()));
+        let (done, drained) = std::sync::mpsc::channel();
         for (src, buf) in [
             (
                 child
@@ -113,6 +116,7 @@ impl Session {
             ),
         ] {
             let mut src = src.unwrap();
+            let done = done.clone();
             std::thread::spawn(move || {
                 let mut b = [0u8; 4096];
                 while let Ok(n) = src.read(&mut b) {
@@ -121,6 +125,7 @@ impl Session {
                     }
                     buf.lock().unwrap().extend_from_slice(&b[..n]);
                 }
+                let _ = done.send(());
             });
         }
         Session {
@@ -129,6 +134,7 @@ impl Session {
             err,
             out,
             seen: 0,
+            drained,
         }
     }
     /// Wait until `pat` appears in stderr after the last match; returns the text before it.
@@ -164,7 +170,11 @@ impl Session {
     pub fn finish(mut self) -> (i32, String, String) {
         drop(self.stdin.take());
         let st = self.child.wait().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        // the pipes can still hold output after the child exits; wait until both readers hit EOF (bounded, in case a
+        // grandchild kept a pipe open)
+        for _ in 0..2 {
+            let _ = self.drained.recv_timeout(Duration::from_secs(10));
+        }
         let out = String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned();
         let err = String::from_utf8_lossy(&self.err.lock().unwrap()).into_owned();
         (st.code().unwrap_or(-1), out, err)

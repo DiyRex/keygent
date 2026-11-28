@@ -110,6 +110,8 @@ pub fn unseal(a: Args) -> Result<()> {
     let bytes = handoff.encode()?;
     drop(handoff);
     let exe = std::env::current_exe()?;
+    // a broker that just sealed may still be exiting and holding its lock
+    let _ = broker::endpoint::wait_released(&d.run, Duration::from_secs(5));
     let mut child = ipc::spawn_broker(&exe)?;
     {
         let mut pipe = child.stdin.take().ok_or(Error::Internal(130))?;
