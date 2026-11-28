@@ -35,7 +35,8 @@ Option 2.
 
 - **Queue (`broker/native.rs`).** One worker thread takes pending grants first in, first out, and asks each one at most
   once. It skips requests the native prompt can't show: unbound runs, runs with scripts, and commands that are long or
-  need escapes. Prompts are limited to one per 30 s (THREATS prompt fatigue, **T2**).
+  need escapes. Prompts are limited to one per 30 s (THREATS prompt fatigue, **T2**), and a request the human cancelled
+  is not shown again in this session. An agent that re-queues it gets no new dialog; the terminal can still approve it.
 - **Prompt text (`render_native`).** It's built from the grant and is plain ASCII by construction. It ends with the
   grant-key prefix `keygent pending` shows, and counts the other requests waiting.
 - **Helper (`keygent __uv`).** It reads the reason on stdin and answers one byte on stdout: `y` verified, `n` (Cancel or

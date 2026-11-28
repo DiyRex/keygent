@@ -441,17 +441,34 @@ fn native_no_denies_and_a_terminal_decision_withdraws_the_prompt() {
         audit()
     );
     assert!(!ls(&root).contains("→"), "{}", ls(&root));
+    // the agent asks again: same request, so no new prompt (no prompt-fatigue loop after a Cancel)
+    let before = uv_seen(&root);
+    let _ = go(&root, &proj);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(
+        uv_seen(&root),
+        before,
+        "a refused request is not shown again"
+    );
 
     // the prompt is up ("wait") when the human approves in the terminal: the broker withdraws it (closes the
-    // helper's stdin) and nothing it says afterwards counts. A denied request doesn't block a new one: the next run
-    // queues it again.
+    // helper's stdin) and nothing it says afterwards counts. A different host is a different request.
     std::fs::write(root.0.join("test-uv"), "wait").unwrap();
     std::fs::remove_file(root.0.join("test-uv-seen")).unwrap();
     let _ = run(&root, &["deny", "--all"], &[]);
-    let _ = go(&root, &proj);
+    let mut x = common::cmd(
+        &root,
+        &[
+            "run",
+            "--",
+            &CURL.replace("api.example.test", "other.example.test"),
+        ],
+    );
+    x.current_dir(&proj);
+    let _ = Session::start_cmd(x).finish();
     assert!(
         wait_until(|| !uv_seen(&root).is_empty()),
-        "prompt raised again"
+        "prompt raised for the new host"
     );
     approve(&root);
     assert!(
@@ -459,7 +476,11 @@ fn native_no_denies_and_a_terminal_decision_withdraws_the_prompt() {
         "the broker closed the helper's stdin: {}",
         uv_seen(&root)
     );
-    assert!(ls(&root).contains("custody → api.example.test"));
+    assert!(
+        ls(&root).contains("custody → other.example.test"),
+        "{}",
+        ls(&root)
+    );
     let a = audit();
     assert!(
         a.contains("\"channel\":\"terminal\"") && a.matches("\"channel\":\"native\"").count() == 1,

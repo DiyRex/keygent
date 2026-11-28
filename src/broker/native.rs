@@ -6,7 +6,7 @@
 //!
 //! - One prompt at a time, at most one per 30 s. While it is up, the worker checks every 200 ms that the grant is still pending, unchanged
 //!   and inside its queue lifetime; otherwise it closes the helper's stdin, which dismisses the dialog.
-//! - Each grant is asked at most once. "Unavailable" (no Touch ID or password prompt possible, dismissed by the
+//! - Each grant is asked at most once, and a request the human cancelled is not shown again this session. "Unavailable" (no Touch ID or password prompt possible, dismissed by the
 //!   system) leaves it pending for `keygent approve`.
 //! - Requests the prompt can't show (unbound runs, scripts, long or escaped commands) are never prompted: they need
 //!   the terminal or console, which show everything (SPEC §5.5.2).
@@ -63,16 +63,21 @@ pub fn spawn(shared: &Arc<Shared>) -> bool {
 
 fn worker(shared: &Shared, exe: &PathBuf) {
     let mut asked: Vec<[u8; 16]> = Vec::new();
+    // grant keys the human said no to: never shown again this session (an agent re-queueing the same request after
+    // a Cancel would otherwise get a fresh prompt every interval); the terminal can still approve them
+    let mut refused: Vec<[u8; 32]> = Vec::new();
     let mut last: Option<Instant> = None;
     loop {
         if let Some(wait) = last.and_then(|t| PROMPT_INTERVAL.checked_sub(t.elapsed())) {
             std::thread::sleep(wait);
         }
-        match next(shared, &mut asked) {
+        match next(shared, &mut asked, &refused) {
             Some(ask) => {
                 asked.push(ask.id);
                 last = Some(Instant::now());
-                prompt(shared, exe, &ask);
+                if prompt(shared, exe, &ask) == Some(false) {
+                    refused.push(ask.key);
+                }
             }
             None => {
                 // woken when a grant is created or decided; the timeout is a backstop
@@ -84,7 +89,7 @@ fn worker(shared: &Shared, exe: &PathBuf) {
 }
 
 /// The oldest pending grant not yet asked, if the native prompt can show it.
-fn next(shared: &Shared, asked: &mut Vec<[u8; 16]>) -> Option<Ask> {
+fn next(shared: &Shared, asked: &mut Vec<[u8; 16]>, refused: &[[u8; 32]]) -> Option<Ask> {
     let g = shared.lock_state()?;
     let st = g.as_ref()?;
     asked.retain(|id| st.grants.iter().any(|x| x.id == *id));
@@ -95,6 +100,10 @@ fn next(shared: &Shared, asked: &mut Vec<[u8; 16]>) -> Option<Ask> {
         .count();
     for x in &st.grants {
         if x.state != GState::Pending || x.created.expired() || asked.contains(&x.id) {
+            continue;
+        }
+        if refused.contains(&x.key) {
+            asked.push(x.id);
             continue;
         }
         let others = pending.saturating_sub(1);
@@ -157,10 +166,11 @@ fn helper(exe: &PathBuf) -> std::io::Result<Child> {
     c.spawn()
 }
 
-fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) {
+/// Raise one prompt. `Some(true)` approved, `Some(false)` denied by the human, `None` no decision.
+fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) -> Option<bool> {
     let Ok(mut child) = helper(exe) else {
         shared.log.event(Level::Warn, "native_unavailable", None);
-        return;
+        return None;
     };
     let mut stdin = child.stdin.take();
     if let Some(w) = stdin.as_mut()
@@ -203,7 +213,7 @@ fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) {
     let _ = child.wait();
     // an answer that arrives after we withdrew the request counts for nothing
     if deadline.is_some() {
-        return;
+        return None;
     }
     let decided = match answer {
         b'y' => server::with_state(shared, |st| {
@@ -220,13 +230,11 @@ fn prompt(shared: &Shared, exe: &PathBuf, ask: &Ask) {
     if decided {
         shared.decided.notify_all();
     }
-    shared.log.event(
-        Level::Info,
-        match (answer, decided) {
-            (b'y', true) => "native_approved",
-            (b'n', true) => "native_denied",
-            _ => "native_no_answer",
-        },
-        None,
-    );
+    let (event, outcome) = match (answer, decided) {
+        (b'y', true) => ("native_approved", Some(true)),
+        (b'n', true) => ("native_denied", Some(false)),
+        _ => ("native_no_answer", None),
+    };
+    shared.log.event(Level::Info, event, None);
+    outcome
 }

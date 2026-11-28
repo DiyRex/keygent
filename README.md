@@ -302,7 +302,7 @@ Each secret has a mode (change it with `keygent edit <handle>`):
 keygent itself raises: *"keygent is trying to let do/token be sent to https://api.example.test by the custody proxy from now
 on [grant 1a2b3c4d]"*. Touch ID or your login password approves it, and Cancel denies it. Either way you can also
 answer with `keygent approve` / `keygent deny`, and the prompt then goes away. There's at most one prompt every 30 s,
-so an agent can't flood you with them. Commands get the prompt once per-tool grammars mark them *bound* (short, fully
+and a request you cancelled isn't shown again, so an agent can't flood you with them. Commands get the prompt once per-tool grammars mark them *bound* (short, fully
 shown). Until then they use `keygent approve`, which shows everything ([ADR 0024](docs/adr/0024-native-approval-macos.md)).
 
 Approving from a terminal:
