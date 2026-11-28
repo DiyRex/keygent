@@ -147,7 +147,9 @@ Now, in Claude Code:
 
 > *"List my Stripe customers using {{keygent:stripe/live}}"*
 
-The first time, you approve the exact command with Touch ID (macOS), your passkey in the console, or `keygent approve`. The
+The first time, you approve the exact command with Touch ID (macOS), your passkey in the console, or `keygent approve`
+(built today: Touch ID covers custody first-use host approvals; commands use `keygent approve` until per-tool grammars
+mark them bound, see [ADR 0024](docs/adr/0024-native-approval-macos.md)). The
 agent gets the results, and the key never appears in the transcript. To make a trusted tool silent, add an **allow rule** for it
 (`keygent edit stripe/live`, or "approve and add as rule" in the console). `--remember` only skips prompts for the identical command for 15 minutes.
 
@@ -295,6 +297,13 @@ Each secret has a mode (change it with `keygent edit <handle>`):
 | `allow` | Runs silently, but **only** for commands matching one of its allow rules. Anything else is treated as `approve`. |
 | `confirm` | Uses Claude Code's own permission dialog. Convenient, but an agent can work around it. Use it only for low-risk secrets. |
 | `deny` | Never used. |
+
+**Built today (macOS):** when a custody secret first reaches a new host, the request is shown as a Touch ID prompt that
+keygent itself raises: *"keygent is trying to let do/token be sent to https://api.example.test by the custody proxy from now
+on [grant 1a2b3c4d]"*. Touch ID or your login password approves it, and Cancel denies it. Either way you can also
+answer with `keygent approve` / `keygent deny`, and the prompt then goes away. There's at most one prompt every 30 s,
+and a request you cancelled isn't shown again, so an agent can't flood you with them. Commands get the prompt once per-tool grammars mark them *bound* (short, fully
+shown). Until then they use `keygent approve`, which shows everything ([ADR 0024](docs/adr/0024-native-approval-macos.md)).
 
 Approving from a terminal:
 

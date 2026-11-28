@@ -20,7 +20,7 @@ Every phase ends with tests **on Linux, macOS and Windows**, the leak suite, and
 - [x] Diagrams → [diagrams/](diagrams/README.md)
 - [x] Hooks page read in full; blocked-prompt and output-replacement semantics verified (SPEC v6 rows 75–78)
 - [x] Data formats → [FORMATS](FORMATS.md); module/plaintext boundary (SPEC §4.2); native prompt APIs chosen (SPEC §4.3)
-- [ ] Platform spike on all three OSes ([checklist](PLATFORMS.md#spike-checklist-phase-0)) — macOS + Linux container done ([spike 04](spikes/04-platform-unix.md), [ADR 0009](adr/0009-macos-session-sweep.md) proposed); Linux desktop VM, Windows, Touch ID from background, WebAuthn open
+- [ ] Platform spike on all three OSes ([checklist](PLATFORMS.md#spike-checklist-phase-0)) — macOS + Linux container done ([spike 04](spikes/04-platform-unix.md), [ADR 0009](adr/0009-macos-session-sweep.md) proposed); Linux desktop VM, Windows, WebAuthn open; Touch ID from background ✓ ([spike 06](spikes/06-native-uv-macos.md))
 - [ ] Dependency sizes (`windows-sys`, `libc`, `p256`, crypto set, JSON/TOML, EFF wordlist) → [DEPENDENCIES](DEPENDENCIES.md) — all measured ([spike 03](spikes/03-dep-sizes.md)) except `windows-sys` (needs Windows)
 - [x] License: Apache-2.0 (owner decision, matching lean-ctx); weekly advisory workflow added; code signing deferred
 
@@ -53,7 +53,7 @@ Every phase ends with tests **on Linux, macOS and Windows**, the leak suite, and
 - [ ] PostToolUse: exact `updatedToolOutput` schema per built-in tool + golden tests per Claude Code version; `doctor` self-test
 - [ ] Read deny for Claude Code transcripts/history; prompt-paste → exposed flow
 - [ ] Chain composer (`--chain`, `integrate chain`), unchained-observer detection
-- [ ] Native approval prompts (macOS LAContext via objc2; Windows only if the Phase 0 per-request-text spike passed), helper-process fallback, FIFO queue, desktop notification
+- [ ] Native approval prompts — macOS helper + FIFO queue done (S3, ADR 0024); Windows only if the Phase 0 per-request-text spike passed; desktop notification and the "approve in terminal or console" notice open
 - [ ] Policy modes incl. permissive-mode handling, denylist
 - [ ] `integrate claude`, `uninstall`, skill, `permissions.deny`, `doctor` + `--report`, `version`
 - [ ] Golden tests (hooks, ERRORS.md); full T1/T2 leak suite on all OSes
@@ -87,7 +87,7 @@ See SPEC §14.
     (GCP deferred: RSA). Size budget: x86_64-musl has 45 KB left — decide before C2
 - [ ] L1–L4 Approval leases for non-HTTP / `--no-custody` secrets ([ADR 0021](adr/0021-approval-leases.md))
 - [x] S2 Claude Code `PreToolUse` hook — `hook pre` + `integrate claude [--remove]`, contract re-verified on 2.1.332 by real runs (ADR 0001), co-installed Bash rewriters (lean-ctx) chained behind keygent (ADR 0002); other Phase 3 hooks remain
-- [ ] S3 Native Touch ID approval on macOS (LAContext, broker-rendered text)
+- [x] S3 Native Touch ID approval on macOS — broker FIFO queue + `keygent __uv` helper (no crate, RSS budget), one prompt per 30 s, `channel: native` audit; covers custody first-use hosts now, command grants once bound ([ADR 0024](adr/0024-native-approval-macos.md), [spike 06](spikes/06-native-uv-macos.md))
 - [ ] S4 Web console: loopback random port, passkeys (Touch ID / Windows Hello), write-only value entry, gated reveal, approvals (ADR 0005 amendment)
 
 **Env sets** ([ADR 0019](adr/0019-env-sets.md))

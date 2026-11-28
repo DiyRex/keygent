@@ -84,6 +84,39 @@ pub trait Platform {
     fn clipboard_clear_if_ours(&self, token: u64, text: &str) -> Result<()>;
 }
 
+/// Outcome of a native user-verification prompt (SPEC §4.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(target_os = "macos", feature = "test-profile")),
+    expect(
+        dead_code,
+        reason = "only macOS (and the scripted test helper) can verify or deny"
+    )
+)]
+pub enum Uv {
+    /// The device owner verified (Touch ID, Apple Watch or the login password).
+    Approved,
+    /// The human pressed Cancel, or verification failed.
+    Denied,
+    /// No prompt could be shown, or it was cancelled by the system or by us: decide in another channel.
+    Unavailable,
+}
+
+/// Raise the OS user-verification prompt with `reason` and block until it is answered; `cancelled` is polled and
+/// dismisses the prompt when it returns true. macOS only (LocalAuthentication); elsewhere `Unavailable`. Call only from
+/// the `keygent __uv` helper process: on macOS it loads Foundation into the calling process.
+pub fn user_verify(reason: &str, cancelled: &dyn Fn() -> bool) -> Uv {
+    #[cfg(target_os = "macos")]
+    {
+        macos::user_verify(reason, cancelled)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (reason, cancelled);
+        Uv::Unavailable
+    }
+}
+
 /// The platform implementation for this build.
 pub fn os() -> Os {
     Os
