@@ -130,6 +130,8 @@ pub mod proto {
     pub const UNBOUND: u16 = 0x104c;
     pub const COUNT: u16 = 0x104d;
     pub const CAPTURE: u16 = 0x104e;
+    /// `Approve`: the passphrase came from the broker-spawned approval dialog (ADR 0025), not a terminal. Optional.
+    pub const CHANNEL: u16 = 0x104f;
 }
 
 /// Unseal handoff over the inherited pipe (CLI → `keygent broker`), little-endian TLV. Range `0x20xx`.
@@ -139,4 +141,8 @@ pub mod handoff {
     pub const IDLE: u16 = 0x2003;
     pub const LOG_LEVEL: u16 = 0x2004;
     pub const PATH: u16 = 0x2005;
+    /// Desktop session env for the approval dialog (`KEY=value` lines; ADR 0025). Optional.
+    pub const GUI_ENV: u16 = 0x2006;
+    /// The session words shown in genuine approval dialogs (anti-phishing, ADR 0025). Optional.
+    pub const SESSION_WORDS: u16 = 0x2007;
 }

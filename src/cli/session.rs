@@ -83,12 +83,29 @@ pub fn unseal(a: Args) -> Result<()> {
     drop(v);
     drop(l);
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned());
+    // the approval dialog (Linux, ADR 0025) runs in the desktop session this terminal belongs to
+    let gui_env: Vec<(String, String)> = if cfg!(target_os = "linux") {
+        ipc::GUI_KEYS
+            .iter()
+            .filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_owned(), v)))
+            .filter(|(k, v)| ipc::gui_var_ok(k, v))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let words = if gui_env.is_empty() {
+        String::new()
+    } else {
+        session_words()?
+    };
     let handoff = Handoff {
         dek: Dek::from_bytes(*dek.expose()),
         ttl,
         idle,
         log_level,
         path,
+        gui_env,
+        words: words.clone(),
     };
     let bytes = handoff.encode()?;
     drop(handoff);
@@ -112,7 +129,26 @@ pub fn unseal(a: Args) -> Result<()> {
         fmt_dur(ttl.as_secs()),
         fmt_dur(idle.as_secs())
     ));
+    if !words.is_empty() {
+        // only here, in the human's own terminal: an approval dialog without these words is fake
+        con.say(&format!(
+            "keygent: approval dialogs this session show the words '{words}' — cancel any dialog without them"
+        ));
+    }
     Ok(())
+}
+
+/// Two random EFF words (~25 bits): enough that a phishing dialog can't guess them, short enough to recognise.
+fn session_words() -> Result<String> {
+    let words = crate::vault::strength::eff_words();
+    let n = u32::try_from(words.len()).map_err(|_| Error::Internal(163))?;
+    let mut out = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let i =
+            usize::try_from(crate::crypto::random_below(n)?).map_err(|_| Error::Internal(164))?;
+        out.push(*words.get(i).ok_or(Error::Internal(165))?);
+    }
+    Ok(out.join(" "))
 }
 
 fn wait_for_broker(d: &Dirs) -> Result<Conn> {

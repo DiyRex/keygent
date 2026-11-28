@@ -456,8 +456,9 @@ fn approve(shared: &Shared, s: &mut UnixStream, payload: &[u8], nb: &[u8], nc: &
         }
         return;
     }
+    let channel = if a.dialog { "dialog" } else { "terminal" };
     let r = with_state(shared, |st| {
-        approve_pending(shared, st, &a.id, &a.key, a.remember, "terminal")
+        approve_pending(shared, st, &a.id, &a.key, a.remember, channel)
     });
     match r {
         Some(Ok(())) => {

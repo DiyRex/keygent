@@ -46,6 +46,10 @@ pub struct Handoff {
     pub log_level: u8,
     /// PATH captured at unseal, used to resolve executables (SPEC §5.5.2). Never the client's env at request time.
     pub path: String,
+    /// Desktop session env for the approval dialog (allowlisted keys, validated; ADR 0025). Empty = no dialog.
+    pub gui_env: Vec<(String, String)>,
+    /// Shown in every genuine approval dialog and only in the human's terminal at unseal (anti-phishing, ADR 0025).
+    pub words: String,
 }
 
 impl Handoff {
@@ -62,7 +66,19 @@ impl Handoff {
                 u32::try_from(self.idle.as_secs()).unwrap_or(u32::MAX),
             )?;
             e.u8(h::LOG_LEVEL, self.log_level)?;
-            e.utf8(h::PATH, &self.path)
+            e.utf8(h::PATH, &self.path)?;
+            if !self.gui_env.is_empty() {
+                let lines: String = self
+                    .gui_env
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}\n"))
+                    .collect();
+                e.utf8(h::GUI_ENV, &lines)?;
+            }
+            if !self.words.is_empty() {
+                e.utf8(h::SESSION_WORDS, &self.words)?;
+            }
+            Ok::<(), crate::proto::tlv::TlvError>(())
         })();
         r.map_err(|_| Error::Internal(110))?;
         Ok(e.finish())
@@ -81,6 +97,22 @@ impl Handoff {
         let log_level = d.as_u8(h::LOG_LEVEL, v).map_err(bad)?;
         let v = d.req(h::PATH).map_err(bad)?;
         let path = d.as_str(h::PATH, v).map_err(bad)?.to_owned();
+        // re-validated here: only allowlisted, well-formed variables ever reach the dialog's environment
+        let gui_env = match d.opt(h::GUI_ENV).map_err(bad)? {
+            Some(v) => d
+                .as_str(h::GUI_ENV, v)
+                .map_err(bad)?
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .filter(|(k, v)| ipc::GUI_KEYS.contains(k) && ipc::gui_var_ok(k, v))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            None => Vec::new(),
+        };
+        let words = match d.opt(h::SESSION_WORDS).map_err(bad)? {
+            Some(v) => d.as_str(h::SESSION_WORDS, v).map_err(bad)?.to_owned(),
+            None => String::new(),
+        };
         d.finish().map_err(bad)?;
         if ttl.is_zero() || ttl > Duration::from_secs(24 * 3600) || idle.is_zero() {
             return Err(Error::Internal(112));
@@ -91,6 +123,8 @@ impl Handoff {
             idle,
             log_level,
             path,
+            gui_env,
+            words,
         })
     }
 }
@@ -196,6 +230,9 @@ pub struct Shared {
     pub build_id: String,
     /// PATH captured at unseal: executable resolution and the child's PATH (SPEC §5.5.2).
     pub path: String,
+    /// Desktop session env and session words for the approval dialog (ADR 0025).
+    pub gui_env: Vec<(String, String)>,
+    pub words: String,
     pub sock: std::path::PathBuf,
     /// Signalled (with `state`) whenever a grant is created, approved or denied (waiters and the native queue).
     pub decided: Condvar,
@@ -487,6 +524,8 @@ pub fn main() -> ExitCode {
         hardening,
         build_id: crate::cli::build_id(),
         path: handoff.path,
+        gui_env: handoff.gui_env,
+        words: handoff.words,
         sock: endpoint.sock.clone(),
         decided: Condvar::new(),
         runs: Mutex::new(Vec::new()),
@@ -569,12 +608,24 @@ mod tests {
             idle: Duration::from_secs(30),
             log_level: 2,
             path: "/usr/bin:/bin".into(),
+            gui_env: vec![
+                ("DISPLAY".into(), ":0".into()),
+                (
+                    "DBUS_SESSION_BUS_ADDRESS".into(),
+                    "unix:path=/run/user/1000/bus".into(),
+                ),
+            ],
+            words: "velvet anchor".into(),
         };
         let b = h.encode().unwrap();
         let d = Handoff::decode(&b).unwrap();
         assert_eq!(
             (d.dek.expose(), d.ttl, d.idle, d.path.as_str()),
             (&[4; 32], h.ttl, h.idle, "/usr/bin:/bin")
+        );
+        assert_eq!(
+            (d.gui_env.clone(), d.words.as_str()),
+            (h.gui_env.clone(), "velvet anchor")
         );
         let long = Handoff {
             ttl: Duration::from_secs(25 * 3600),
