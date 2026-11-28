@@ -71,6 +71,24 @@ pub struct Endpoint {
 }
 
 /// Take `broker.lock` (non-blocking), record our identity, and bind the socket. `Ok(None)` if another broker holds it.
+/// Wait (up to `max`) until no broker holds the lock: a sealing broker removes its socket first and exits a moment
+/// later, so an `unseal` right after a seal would otherwise start a broker that sees the old lock and quits.
+/// Returns whether the lock is free.
+pub fn wait_released(run: &Path, max: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        match ipc::open_private_rw(&run.join(LOCK), false) {
+            Ok(f) if f.try_lock().is_ok() => return true, // released again when `f` drops
+            Ok(_) => {}
+            Err(_) => return true, // no lock file (never unsealed) or not ours to judge: bind decides
+        }
+        if start.elapsed() >= max {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 pub fn bind(run: &Path) -> Result<Option<Endpoint>> {
     platform::os().ensure_private_dir(run)?;
     let mut lock = ipc::open_private_rw(&run.join(LOCK), false)?;
