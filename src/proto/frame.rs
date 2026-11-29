@@ -38,6 +38,9 @@ pub mod ty {
     pub const EXIT: u8 = 43;
     pub const SIGNAL: u8 = 44;
     pub const NOTICE: u8 = 45;
+    /// Client → broker during a `RUN_STDIN` run (K4): bytes for the child's stdin, then its end.
+    pub const STDIN: u8 = 46;
+    pub const STDIN_EOF: u8 = 47;
     pub const CAPTURE: u8 = 50;
     pub const STORED: u8 = 51;
     pub const REDACT: u8 = 52;
@@ -53,6 +56,8 @@ pub mod ty {
     /// `HttpRequest{DATA: JSON request}` (K2b): the broker makes an HTTPS call with custody secrets in headers.
     /// Reply `OK` + `DATA` (the redacted response).
     pub const HTTP_REQUEST: u8 = 60;
+    /// `Run{grant_id}` with the client's stdin relayed to the child (`STDIN`/`STDIN_EOF` frames): wrapped MCP servers.
+    pub const RUN_STDIN: u8 = 61;
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -415,6 +415,16 @@ It offers four tools:
 - `request_handle`: asks you to add a missing secret. Without hooks, nothing stops such an agent from reading a `.env` file directly, so keep secrets
 in keygent, not in project files ([ADR 0028](docs/adr/0028-mcp-server.md)).
 
+To give another MCP server its API key without writing the key into the MCP config, wrap it:
+
+```json
+{ "mcpServers": { "github": { "type": "stdio", "command": "keygent",
+  "args": ["mcp-wrap", "--", "GITHUB_TOKEN={{keygent:github/token}} github-mcp-server stdio"] } } }
+```
+
+You approve the server once per start. Anything it returns that contains the key reaches the agent as
+`‹keygent:github/token›` ([ADR 0030](docs/adr/0030-mcp-wrap.md)).
+
 ### 7. lean-ctx
 
 If lean-ctx is installed, keygent detects it and composes with it:
@@ -495,7 +505,7 @@ Every run that uses an exposed handle prints a one-line reminder to `keygent rot
 | Console | `ui` · `passkey add`🔑 · `passkey ls` · `passkey rm`🔑 |
 | Integration | `integrate claude [--project] [--remove]` · `integrate lean-ctx [--remove]` · `doctor` · `uninstall [--purge]` |
 | Audit | `audit [--since] [--verify]` · `exposed` |
-| Agents (MCP) | `mcp`: stdio MCP server for any agent: `list_handles`, `run`, `http_request`, `request_handle` (ADR 0028, 0029) |
+| Agents (MCP) | `mcp`: stdio MCP server for any agent: `list_handles`, `run`, `http_request`, `request_handle` (ADR 0028, 0029) · `mcp-wrap -- '<server>'`: run another MCP server with its secret, output redacted (ADR 0030) |
 
 🔑 = asks for your passphrase in your own terminal. A few quick actions (approving a short request, `rename`, `deny`) can use Touch ID instead; `rm` always needs the passphrase. `reveal` always needs the passphrase.
 

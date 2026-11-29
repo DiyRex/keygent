@@ -58,7 +58,8 @@ Secrets:  add <handle> [--env NAME] [--description TEXT] [--no-custody] [--multi
                           [--default-mode MODE]
           import <.env file> [--overwrite] [--delete]
 Agents:   integrate claude [--remove]   (Claude Code hooks)
-          mcp   (stdio MCP server for any agent: list_handles, run, request_handle)
+          mcp   (stdio MCP server for any agent: list_handles, run, http_request, request_handle)
+          mcp-wrap [--max-runtime 4h] -- '<MCP server command>'   (run another MCP server under keygent)
 Other:    version · help
 ";
 
@@ -223,6 +224,12 @@ fn run(argv: &[String]) -> Result<()> {
         #[cfg(unix)]
         #[cfg(unix)]
         "mcp" if rest.is_empty() => mcp::serve(),
+        #[cfg(unix)]
+        "mcp-wrap" => grants::mcp_wrap(Args::parse(
+            &rest,
+            &[("--max-runtime", true)],
+            "keygent mcp-wrap [--max-runtime 4h] -- '<MCP server command>'",
+        )?),
         #[cfg(unix)]
         "request" => grants::request(Args::parse(
             &rest,

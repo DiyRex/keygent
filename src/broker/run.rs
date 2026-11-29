@@ -21,7 +21,7 @@ use crate::proto::msg;
 use crate::proto::tags::proto as t;
 use crate::redact::Redactor;
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -155,6 +155,8 @@ pub struct Job {
     pub scratch: bool,
     /// `capture <handle>`: stdout is stored as this new handle (never sent); stderr is held and redacted at the end.
     pub capture: Option<String>,
+    /// Relay the client's `STDIN` frames to the child (K4, wrapped MCP servers); otherwise stdin is `/dev/null`.
+    pub stdin: bool,
     pub max_runtime: Duration,
     pub redactor: Arc<Redactor>,
     /// The run's end record, completed (exit, redactions, duration, decision) and appended when the run ends.
@@ -490,7 +492,11 @@ fn prepare(shared: &Shared, job: &Job, proxy_url: Option<&str>) -> Result<Prepar
         cmd.env("KEYGENT_PROXY_URL", u);
     }
     cmd.current_dir(&job.cwd)
-        .stdin(Stdio::null())
+        .stdin(if job.stdin && job.capture.is_none() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     Ok(Prepared {
@@ -573,7 +579,8 @@ fn spawn_guards(
             ok = false;
         }
     }
-    // client frames: forwarded signals; EOF or error = the client is gone → kill now
+    // client frames: forwarded signals, relayed stdin (K4); EOF or error = the client is gone → kill now
+    let mut child_in = child.stdin.take();
     match s.try_clone() {
         Ok(mut r) => {
             let f = flags.clone();
@@ -590,6 +597,18 @@ fn spawn_guards(
                                     ipc::signal_group(f.sid, n);
                                 }
                             }
+                            Ok(fr) if fr.ty == ty::STDIN => {
+                                let ok =
+                                    msg::decode_data(&fr.payload, false).is_ok_and(|(d, _)| {
+                                        child_in.as_mut().is_some_and(|w| {
+                                            w.write_all(&d).and_then(|()| w.flush()).is_ok()
+                                        })
+                                    });
+                                if !ok {
+                                    drop(child_in.take()); // the child stopped reading: give it EOF
+                                }
+                            }
+                            Ok(fr) if fr.ty == ty::STDIN_EOF => drop(child_in.take()),
                             Ok(_) => {}
                             Err(_) => {
                                 if !f.done.load(Ordering::Acquire) {
