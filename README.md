@@ -407,9 +407,12 @@ server. For example, in an MCP config:
 { "mcpServers": { "keygent": { "type": "stdio", "command": "keygent", "args": ["mcp"] } } }
 ```
 
-It offers three tools: `list_handles` (names and descriptions, never values), `run` (a command with
-`{{keygent:<handle>}}` placeholders, approved and redacted exactly like `keygent run`) and `request_handle` (asks you to
-add a missing secret). Without hooks, nothing stops such an agent from reading a `.env` file directly, so keep secrets
+It offers four tools:
+- `list_handles`: names and descriptions, never values.
+- `run`: a command with `{{keygent:<handle>}}` placeholders, approved and redacted exactly like `keygent run`.
+- `http_request`: keygent itself makes an HTTPS call with the secret in a header, for hosts you approved, so no program
+  ever holds the key ([ADR 0029](docs/adr/0029-broker-side-http.md)).
+- `request_handle`: asks you to add a missing secret. Without hooks, nothing stops such an agent from reading a `.env` file directly, so keep secrets
 in keygent, not in project files ([ADR 0028](docs/adr/0028-mcp-server.md)).
 
 ### 7. lean-ctx
@@ -492,7 +495,7 @@ Every run that uses an exposed handle prints a one-line reminder to `keygent rot
 | Console | `ui` · `passkey add`🔑 · `passkey ls` · `passkey rm`🔑 |
 | Integration | `integrate claude [--project] [--remove]` · `integrate lean-ctx [--remove]` · `doctor` · `uninstall [--purge]` |
 | Audit | `audit [--since] [--verify]` · `exposed` |
-| Agents (MCP) | `mcp`: stdio MCP server for any agent: `list_handles`, `run`, `request_handle` (ADR 0028) |
+| Agents (MCP) | `mcp`: stdio MCP server for any agent: `list_handles`, `run`, `http_request`, `request_handle` (ADR 0028, 0029) |
 
 🔑 = asks for your passphrase in your own terminal. A few quick actions (approving a short request, `rename`, `deny`) can use Touch ID instead; `rm` always needs the passphrase. `reveal` always needs the passphrase.
 

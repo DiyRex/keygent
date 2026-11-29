@@ -164,6 +164,7 @@ fn handle(shared: &Arc<Shared>, mut s: UnixStream) {
         ty::DENY => deny(shared, &mut s, &req.payload),
         ty::UNTRUST => untrust(shared, &mut s, &req.payload),
         ty::REQUEST_HANDLE => request_handle(shared, &mut s, &req.payload),
+        ty::HTTP_REQUEST => http_request(shared, &mut s, &req.payload),
         ty::AUDIT_VERIFY if msg::expect_empty(&req.payload).is_ok() => audit_verify(shared, &mut s),
         ty::RUN => run_grant(shared, s, &req.payload),
         ty::STATUS if msg::expect_empty(&req.payload).is_ok() => status(shared, &mut s),
@@ -595,6 +596,20 @@ fn request_handle(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
         }
         Some(Err(e)) => send_error(s, &e),
         None => {}
+    }
+}
+
+/// `HttpRequest` (K2b, ADR 0029): validated here, made through a one-shot custody proxy (`broker::http`).
+fn http_request(shared: &Arc<Shared>, s: &mut UnixStream, payload: &[u8]) {
+    let Ok((data, _)) = msg::decode_data(payload, false) else {
+        return bad_request(s);
+    };
+    let r = super::http::parse(&data).and_then(|req| super::http::execute(shared, &req));
+    match r.and_then(|out| msg::encode_data(&out, None).map_err(|_| Error::TooLarge("1 MiB"))) {
+        Ok(p) => {
+            let _ = frame::write(s, ty::OK, &p);
+        }
+        Err(e) => send_error(s, &e),
     }
 }
 

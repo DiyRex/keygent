@@ -50,6 +50,9 @@ pub mod ty {
     /// `RequestHandle{handle, why?}` (agent-safe, K1): ask the human to add a missing secret. Reply `OK` + `COUNT`
     /// (0 = queued, 1 = it exists already).
     pub const REQUEST_HANDLE: u8 = 59;
+    /// `HttpRequest{DATA: JSON request}` (K2b): the broker makes an HTTPS call with custody secrets in headers.
+    /// Reply `OK` + `DATA` (the redacted response).
+    pub const HTTP_REQUEST: u8 = 60;
 }
 
 #[derive(Debug, PartialEq, Eq)]

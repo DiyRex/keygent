@@ -839,7 +839,9 @@ fn start_proxy(
 }
 
 /// One audit record per (decision, host, handles) with its request count (ADR 0022; per-request records in ADR 0018).
-fn egress_records(outcomes: &[super::proxy::Outcome]) -> Vec<crate::vault::audit::Record<'static>> {
+pub(super) fn egress_records(
+    outcomes: &[super::proxy::Outcome],
+) -> Vec<crate::vault::audit::Record<'static>> {
     use super::proxy::Outcome;
     let mut out: Vec<crate::vault::audit::Record<'static>> = Vec::new();
     for o in outcomes {
