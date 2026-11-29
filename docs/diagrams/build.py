@@ -173,42 +173,55 @@ class Diagram:
 def system_architecture():
     d = Diagram("01-system-architecture", "keygent — system architecture",
                 "One broker per OS user is the only process that holds plaintext. Everything else is untrusted.")
-    d.zone(40, 100, 500, 560, "AI agent side — same OS user (UNTRUSTED)", C["agent"])
-    cc = d.box(80, 150, 420, 70, "Claude Code (model + tools)", bg=C["plain"])
-    hooks = d.box(80, 270, 420, 70, "Hooks: prompt · pre · post\n(UX + defense in depth)", bg=C["agent"])
-    shell = d.box(80, 390, 420, 60, "Agent shell (bash / PowerShell)", bg=C["agent"])
-    run = d.box(80, 500, 420, 70, "keygent run -- <cmd>\nthin client · never sees values", bg=C["client"])
-    d.text(80, 600, "Sees handles {{keygent:stripe/live}} and\nredacted output ‹keygent:stripe/live› only", size=14)
+    d.zone(40, 100, 540, 780, "AI agent side — same OS user (UNTRUSTED)", C["agent"])
+    cc = d.box(80, 150, 460, 70, "Claude Code (model + tools)", bg=C["plain"])
+    hooks = d.box(80, 260, 460, 70, "Hooks: prompt · pre · read · post\n(UX + defense in depth, chained first)", bg=C["agent"])
+    d.zone(60, 360, 500, 260, "OS sandbox (optional, ADR 0032)", C["neutral"])
+    shell = d.box(80, 410, 460, 60, "Agent shell (bash / PowerShell)", bg=C["agent"])
+    run = d.box(80, 510, 460, 80, "keygent run --grant <id> · query · request\nthin client · never sees values", bg=C["client"])
+    others = d.box(80, 650, 220, 90, "Other agents\nCursor · Codex · Gemini\n(MCP clients)", bg=C["plain"])
+    mcp = d.box(320, 650, 220, 90, "keygent mcp · mcp-wrap\nstdio MCP server\nthin client", bg=C["client"])
+    d.text(80, 770, "Agents see handles {{keygent:stripe/live}} and redacted\noutput ‹keygent:stripe/live› only",
+           size=14)
     d.arrow(cc, hooks, "b", "t", label="hook JSON (stdin)")
-    d.arrow(cc, shell, "l", "l", via=[(62, 185), (62, 420)], label="Bash tool")
+    d.arrow(cc, shell, "l", "l", via=[(62, 185), (62, 440)], label="Bash tool")
     d.arrow(shell, run, "b", "t", label="exec")
+    d.arrow(others, mcp, "r", "l", both=True, label="JSON-RPC")
 
-    d.zone(40, 700, 500, 220, "Human — factors the agent cannot fake", C["human"])
-    cli = d.box(70, 750, 210, 120, "keygent CLI\nadd · approve · trust\npassphrase (mutual auth,\nnever sent)", bg=C["human"])
-    browser = d.box(300, 750, 210, 120, "Browser + passkey\nOS UV prompt\nTouch ID · Windows Hello", bg=C["human"])
+    d.zone(40, 920, 540, 220, "Human — factors the agent cannot fake", C["human"])
+    cli = d.box(70, 970, 230, 120, "keygent CLI\nadd · approve · edit --db\npassphrase (mutual auth,\nnever sent)", bg=C["human"])
+    browser = d.box(320, 970, 230, 120, "Native prompt · passkey\nTouch ID · fingerprint\nWindows Hello", bg=C["human"])
 
-    ui = d.box(620, 780, 220, 90, "keygent-ui\nlaunched by broker\norigin bound to child", bg=C["client"])
+    ui = d.box(640, 1000, 220, 90, "keygent-ui (S4)\nlaunched by broker\norigin bound to child", bg=C["client"], style="dashed")
 
-    d.zone(900, 100, 660, 500, "Trusted core — keygent broker (one per OS user)", C["trusted"])
-    ipc = d.box(930, 150, 110, 400, "IPC\n\nUnix socket\n(0700 dir)\n\nNamed pipe\n(user-SID\nDACL)\n\npeer check", bg=C["plain"], size=14)
-    d.box(1070, 150, 220, 110, "Auth & policy\npinned allow rules\ngrants + approvals\nmanifest trust", bg=C["plain"])
-    d.box(1070, 280, 220, 120, "Audit writer\nHMAC chain + anchor", bg=C["plain"])
-    keys = d.box(1070, 420, 220, 130, "Key material\nDEK + HKDF subkeys\nlocked arena\nnon-dumpable", bg=C["secret"])
-    d.box(1310, 150, 220, 110, "Redactor\nall encodings\nstreaming", bg=C["plain"])
-    d.box(1310, 280, 220, 120, "Passkey verifier\nWebAuthn ES256\nUV + origin pin", bg=C["plain"])
-    spawner = d.box(1310, 420, 220, 130, "Spawner\nJob Object (Windows)\nsubreaper (Linux)\nprocess group", bg=C["plain"])
-    d.text(930, 562, "Plaintext exists only in here — and in the authorized child's env", size=14, color=RED_INK)
+    d.zone(900, 100, 900, 560, "Trusted core — keygent broker (one per OS user)", C["trusted"])
+    ipc = d.box(930, 150, 110, 460, "IPC\n\nUnix socket\n(0700 dir)\n\nNamed pipe\n(user-SID\nDACL)\n\npeer check\n+ sandbox\ncheck", bg=C["plain"], size=14)
+    d.box(1070, 150, 220, 120, "Auth & policy\npinned allow rules\ngrants + approvals\nmanifest trust", bg=C["plain"])
+    d.box(1070, 290, 220, 140, "Audit writer\nHMAC chain + anchor\nno values, commands\nor queries", bg=C["plain"])
+    keys = d.box(1070, 450, 220, 160, "Key material\nDEK + HKDF subkeys\nlocked arena\nnon-dumpable", bg=C["secret"])
+    d.box(1310, 150, 220, 120, "Redactor\nall encodings\nstreaming", bg=C["plain"])
+    d.box(1310, 290, 220, 140, "Native approval\n__uv helper\nbroker-rendered text", bg=C["plain"])
+    spawner = d.box(1310, 450, 220, 160, "Spawner\nJob Object (Windows)\nsubreaper (Linux)\nprocess group", bg=C["plain"])
+    proxy = d.box(1550, 150, 220, 200, "Custody proxy\nloopback, per run\nstand-in → value\nin headers only\napproved hosts", bg=C["secret"])
+    clients = d.box(1550, 380, 220, 230, "Broker-side clients\nhttp_request (HTTPS)\ndb_query: Postgres\n(read-only txn) ·\nRedis (read allowlist)\nverified TLS", bg=C["secret"])
+    d.text(930, 622, "Plaintext exists only in here — and in an approved child's env (non-custody handles)", size=14,
+           color=RED_INK)
 
-    child = d.box(1310, 680, 220, 120, "Child process\nKEYGENT_STRIPE_LIVE=•••\nenv only, never argv", bg=C["secret"])
-    store = d.box(1070, 680, 220, 120, "Per-user storage\nvault.kgt (AEAD)\naudit.jsonl (HMAC)\nowner-only ACL", bg=C["store"])
+    child = d.box(1310, 760, 220, 140, "Child process\nrun · mcp-wrap server\nreal value or custody\nstand-in · env only", bg=C["secret"])
+    store = d.box(1070, 760, 220, 140, "Per-user storage\nvault.kgt (AEAD)\naudit.jsonl (HMAC)\nowner-only", bg=C["store"])
+    ext = d.box(1550, 760, 220, 140, "Approved APIs\nand databases\n(per-handle hosts,\n--db read)", bg=C["neutral"])
 
-    d.arrow(hooks, ipc, "r", "l", fb=0.15, label="Redact · MatchPrompt · Grant")
-    d.arrow(run, ipc, "r", "l", fb=0.55, both=True, label="Run ⇄ redacted output")
-    d.arrow(cli, ipc, "r", "l", fa=0.3, fb=0.8, label="mutual auth")
-    d.arrow(browser, ui, "r", "l", both=True, label="WebAuthn")
-    d.arrow(ui, ipc, "r", "l", fb=0.95, both=True, label="spawn · assertions")
+    d.arrow(hooks, ipc, "r", "l", fb=0.12, label="Redact · MatchPrompt · Grant")
+    d.arrow(run, ipc, "r", "l", fb=0.5, both=True, label="Run ⇄ redacted output")
+    d.arrow(mcp, ipc, "r", "l", fb=0.78, both=True, label="Grant · Run · HttpRequest · DbQuery")
+    d.arrow(cli, ipc, "r", "l", fa=0.3, fb=0.95, label="mutual auth")
+    d.arrow(browser, ui, "r", "l", both=True, label="WebAuthn", style="dashed")
     d.arrow(spawner, child, "b", "t", both=True, label="spawn + env / output", color=RED_INK)
     d.arrow(keys, store, "b", "t", label="AEAD r/w")
+    d.arrow(child, proxy, "r", "b", fb=0.2, via=[(1540, 830), (1540, 720), (1595, 720)],
+            label="stand-in", style="dashed")
+    d.arrow(proxy, ext, "r", "r", via=[(1790, 250), (1790, 830)], label="real value", color=RED_INK)
+    d.arrow(clients, ext, "b", "t", label="real value", color=RED_INK)
 
     d.legend(620, 120, [(C["agent"], "untrusted: AI agent side"),
                         (C["client"], "untrusted relay / thin client"),
@@ -227,7 +240,7 @@ def trust_boundaries():
     d.box(450, 110, 380, 130, "T2 · Generic prompt injection\nenv dumps, curl exfil,\npython os.environ\n→ PREVENT or ASK THE HUMAN", bg=C["store"])
     d.box(860, 110, 380, 130, "T3 · Adaptive attack on keygent\nreads child env, forges hooks\n→ out of scope v1 · detect\n→ Phase 6 egress proxy", bg=C["agent"])
 
-    d.zone(40, 280, 580, 400, "Agent CAN (same uid)", C["agent"])
+    d.zone(40, 280, 580, 440, "Agent CAN (same uid)", C["agent"])
     d.text(70, 330, "• connect to the broker socket / pipe\n"
                     "• run any keygent subcommand, forge hook JSON\n"
                     "• fake a TTY, unset CLAUDECODE\n"
@@ -237,7 +250,7 @@ def trust_boundaries():
                     "• act as a software WebAuthn client\n"
                     "• copy vault.kgt for offline guessing\n"
                     "• drive the browser / UI", size=17)
-    d.zone(660, 280, 580, 400, "Agent CANNOT", C["trusted"])
+    d.zone(660, 280, 580, 440, "Agent CANNOT", C["trusted"])
     d.text(690, 330, "• know your passphrase\n"
                      "• pass Touch ID / Windows Hello / FIDO2 PIN\n"
                      "• read broker memory (locked, non-dumpable,\n"
@@ -247,8 +260,10 @@ def trust_boundaries():
                      "• approve a grant (broker observes UV,\n"
                      "  passphrase or passkey itself)\n"
                      "• swap a pinned binary (hash mismatch)\n"
-                     "• impersonate the broker to the CLI", size=17)
-    d.box(40, 720, 1200, 110,
+                     "• impersonate the broker to the CLI\n"
+                     "• hide its OS sandbox from the broker\n"
+                     "  (peer PID checked, ADR 0032)", size=17)
+    d.box(40, 760, 1200, 110,
           "Therefore every decision that matters is made in the broker, gated by: passphrase (challenge-response)\n"
           "· native UV with broker text · console passkey · trusted-manifest hash · pinned allow rules.\n"
           "Hooks, TTY checks, env markers and Claude's own dialog are UX / T1 only.", bg=C["neutral"], size=18)
@@ -455,6 +470,65 @@ def hook_composition():
     d.save()
 
 
+# ── 10 Where a value can go ──────────────────────────────────────────────────
+def value_paths():
+    d = Diagram("10-value-paths", "Where a secret value can go — and who decided",
+                "Each row is one way an agent can use a handle. Red: the real value. The agent never sees it on any row.")
+    rows = [
+        ("run (non-custody)", "approval: human, or a pinned allow rule",
+         "child env (KEYGENT_<H>=•••)", "anywhere the child sends it", "output redacted"),
+        ("run (custody, ADR 0022)", "none needed (approval if sandboxed)",
+         "child gets a stand-in", "proxy swaps it in headers,\napproved hosts only", "response redacted"),
+        ("http_request (ADR 0029)", "host approved per handle",
+         "no child at all", "broker → approved host,\nheaders only", "response redacted"),
+        ("db_query (ADR 0031)", "edit --db read (passphrase)",
+         "no child at all", "broker → the URL's database,\nread-only", "rows redacted, ≤ 500"),
+        ("mcp-wrap (ADR 0030)", "human approves the server",
+         "server child env", "wherever the server sends it", "everything it returns\nredacted"),
+    ]
+    heads = ["Path", "Who decided", "Where the value sits", "Where it is sent", "What the agent gets"]
+    xs, ws = [40, 330, 640, 950, 1290], [270, 290, 290, 320, 280]
+    for x, w, h in zip(xs, ws, heads):
+        d.box(x, 110, w, 50, h, bg=C["neutral"], size=17)
+    fills = [C["client"], C["human"], C["secret"], C["secret"], C["trusted"]]
+    for r, row in enumerate(rows):
+        y = 180 + r * 110
+        for c, (x, w, t) in enumerate(zip(xs, ws, row)):
+            bg = fills[c]
+            if c == 2 and ("stand-in" in t or "no child" in t):
+                bg = C["plain"]
+            d.box(x, y, w, 90, t, bg=bg, size=15)
+    d.text(40, 750, "Inside an agent OS sandbox, any run no human approved goes back to the approval queue (ADR 0032).\n"
+                    "Audit records name handle, host and outcome — never the value, the command text or the query.",
+           size=16)
+    d.save()
+
+
+# ── 11 Sandboxed run ─────────────────────────────────────────────────────────
+def sandbox_sequence():
+    d = Diagram("11-sandboxed-run", "A run from inside Claude Code's sandbox (ADR 0032)",
+                "The broker spawns outside the sandbox, so it checks the caller itself and asks the human first.")
+    actors = [("human", "Human", C["human"]), ("agent", "Claude Code\n(agent)", C["agent"]),
+              ("hook", "hook pre\n(unsandboxed)", C["agent"]), ("run", "keygent run\n(sandboxed)", C["client"]),
+              ("broker", "Broker", C["trusted"]), ("child", "Child process", C["secret"])]
+    steps = [
+        ("agent", "hook", "1  Bash: T={{keygent:do/token}} curl …   (custody handle)"),
+        ("hook", "broker", "2  GrantCreate → approved automatically (custody)"),
+        ("hook", "agent", "3  updatedInput: keygent run --grant g1"),
+        ("agent", "run", "4  exec inside the sandbox (socket allowed by integrate)"),
+        ("run", "broker", "5  AwaitGrant g1"),
+        ("broker", "broker", "6  peer PID sandboxed? (sandbox_check / namespaces)"),
+        ("broker", "broker", "7  no human approved g1 → back to Pending · audit 'sandboxed'"),
+        ("broker", "human", "8  native prompt / keygent approve"),
+        ("human", "broker", "9  approve → g1.human = true"),
+        ("run", "broker", "10  Run g1 (re-checked: sandboxed peer needs human=true)"),
+        ("broker", "child", "11  spawn outside the sandbox · stand-in env", RED_INK),
+        ("broker", "run", "12  redacted output + exit code"),
+    ]
+    d.sequence(actors, steps, gap=250, step_h=56)
+    d.save()
+
+
 # ── 08 Release pipeline ──────────────────────────────────────────────────────
 def release_pipeline():
     d = Diagram("08-release-pipeline", "Release pipeline (runs only when a GitHub release is published)",
@@ -475,5 +549,6 @@ def release_pipeline():
 
 if __name__ == "__main__":
     for fn in (system_architecture, trust_boundaries, run_sequence, key_hierarchy,
-               unseal_auth, web_console, platforms, release_pipeline, hook_composition):
+               unseal_auth, web_console, platforms, release_pipeline, hook_composition, value_paths,
+               sandbox_sequence):
         fn()
