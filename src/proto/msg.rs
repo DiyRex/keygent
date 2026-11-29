@@ -524,6 +524,28 @@ impl Approve {
 }
 
 /// `Exit{code}` (128 + n for a signal, 74 for a limit) and client `Signal{n}`.
+/// `RequestHandle` (K1): the handle the agent wants, and its one-line reason (agent text: shown escaped, never audited).
+pub fn encode_request_handle(handle: &str, why: Option<&str>) -> Result<Vec<u8>, TlvError> {
+    let mut e = enc();
+    if let Some(w) = why {
+        e.utf8(t::MESSAGE, w)?;
+    }
+    e.utf8(t::E_HANDLE, handle)?;
+    Ok(done(e))
+}
+
+pub fn decode_request_handle(b: &[u8]) -> Result<(String, Option<String>), TlvError> {
+    let mut d = Decoder::new(b, Endian::Big)?;
+    let why = match d.opt(t::MESSAGE)? {
+        Some(v) => Some(d.as_str(t::MESSAGE, v)?.to_owned()),
+        None => None,
+    };
+    let v = d.req(t::E_HANDLE)?;
+    let handle = d.as_str(t::E_HANDLE, v)?.to_owned();
+    d.finish()?;
+    Ok((handle, why))
+}
+
 pub fn encode_u32(tag: u16, v: u32) -> Result<Vec<u8>, TlvError> {
     let mut e = enc();
     e.u32(tag, v)?;

@@ -1402,3 +1402,81 @@ fn capture_stores_stdout_as_a_new_handle_without_showing_it() {
     let (code, _, err) = run(&root, &["audit", "--verify"], &[]);
     assert_eq!(code, 0, "{err}");
 }
+
+/// K1: the agent asks for a secret that doesn't exist yet; the human answers with `keygent add`, never by approving.
+#[test]
+fn agent_requests_a_missing_secret_and_the_human_answers_with_add() {
+    let (root, _c, proj) = run_setup();
+    std::fs::write(root.0.join("test-uv"), "y").unwrap();
+    // a run naming an unknown handle points the agent at `keygent request`
+    let (code, _, err) = run_in(
+        &root,
+        &proj,
+        &["run", "--", "X={{keygent:pay/stage}} printenv X"],
+    )
+    .finish();
+    assert_ne!(code, 0);
+    assert!(err.contains("keygent request pay/stage"), "{err}");
+
+    let (code, _, err) = run(
+        &root,
+        &[
+            "request",
+            "pay/stage",
+            "--for",
+            "integrate the IPG \u{202e}stage",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        err.trim(),
+        "keygent: asked the user to add pay/stage — retry once 'keygent ls' lists it"
+    );
+    // the human sees it, the agent's words escaped
+    let (_, out, _) = run(&root, &["pending"], &[]);
+    assert!(out.contains("add a secret named pay/stage"), "{out}");
+    assert!(
+        out.contains("\\u{202e}stage\" (the agent's words)") && !out.contains('\u{202e}'),
+        "{out}"
+    );
+    let id = out
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("request ")
+        .unwrap()
+        .to_owned();
+    // approving can't answer it, and no native prompt was raised for it
+    let (code, _, err) = run(&root, &["approve", &id[..8]], &[PASS]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("no value to approve — answer with 'keygent add pay/stage'"),
+        "{err}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(
+        std::fs::read_to_string(root.0.join("test-uv-seen"))
+            .unwrap_or_default()
+            .is_empty()
+    );
+    // the human adds it: the request is gone, and asking again says it exists
+    assert_eq!(add(&root, "pay/stage", &canary()).0, 0);
+    let (_, out, _) = run(&root, &["pending"], &[]);
+    assert_eq!(out, "no pending requests\n");
+    let (code, _, err) = run(&root, &["request", "pay/stage"], &[]);
+    assert_eq!(
+        (code, err.trim()),
+        (
+            0,
+            "keygent: pay/stage already exists — use {{keygent:pay/stage}}"
+        )
+    );
+    // bad handle names are refused before anything is queued
+    assert_ne!(run(&root, &["request", "../etc"], &[]).0, 0);
+    let audit = std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("\"event\":\"handle_request\"") && !audit.contains("IPG"),
+        "the reason is never audited"
+    );
+}

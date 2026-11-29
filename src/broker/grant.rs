@@ -74,6 +74,55 @@ pub fn host_request(handle: &str, host: &str) -> Result<Grant> {
         handles: vec![handle.to_owned()],
         custody: Vec::new(),
         host: Some(host.to_owned()),
+        wanted: None,
+        bindings: Vec::new(),
+        programs: Vec::new(),
+        scripts: Vec::new(),
+        max_runtime: DEFAULT_RUNTIME,
+        unbound: false,
+        created: Deadline::after(QUEUE_LIFE),
+        state: State::Pending,
+        rendered,
+    })
+}
+
+/// Longest reason the agent may attach to a handle request (agent text, shown escaped).
+pub const MAX_WHY: usize = 200;
+
+/// "please add a secret named `handle`" (K1, agent-safe). Queued like a host request (same `pending` / `deny`,
+/// deduplicated by handle, its own queue bucket); answered by `keygent add`, never approved or run.
+pub fn handle_request(handle: &str, why: Option<&str>) -> Result<Grant> {
+    let key = crypto::sha256(&crypto::enc(&[
+        b"kg/v1/handle-request".as_slice(),
+        handle.as_bytes(),
+    ])?);
+    let why = why
+        .map(|w| {
+            let (e, _) = crate::policy::render::escape(w);
+            e.chars().take(MAX_WHY).collect::<String>()
+        })
+        .filter(|w| !w.trim().is_empty());
+    let rendered = format!(
+        "add a secret named {handle}\n  the agent asks for it{}\n  answer with 'keygent add {handle}' in your own \
+         terminal, or 'keygent deny' if you don't expect this\n  grant key {}",
+        why.map(|w| format!(": \"{w}\" (the agent's words)"))
+            .unwrap_or_default(),
+        crypto::hex8(&key)
+    );
+    Ok(Grant {
+        direct: None,
+        scratch: false,
+        capture: None,
+        id: crypto::random()?,
+        key,
+        command: format!("request secret {handle}"),
+        rewritten: String::new(),
+        // never a command's cwd: handle requests get their own per-cwd queue bucket (≤ 4)
+        cwd: PathBuf::from("/keygent-request"),
+        handles: vec![handle.to_owned()],
+        custody: Vec::new(),
+        host: None,
+        wanted: Some(handle.to_owned()),
         bindings: Vec::new(),
         programs: Vec::new(),
         scripts: Vec::new(),
@@ -142,6 +191,9 @@ pub struct Grant {
     pub custody: Vec<String>,
     /// A host approval (ADR 0022 C1c), not a command: approving it adds this host to `handles[0]`; it never runs.
     pub host: Option<String>,
+    /// A request for a missing secret (K1), not a command: answered by the human running `keygent add <handle>`,
+    /// which removes it; it never runs and can't be approved.
+    pub wanted: Option<String>,
     pub programs: Vec<Program>,
     pub scripts: Vec<Script>,
     pub max_runtime: Duration,
@@ -540,6 +592,7 @@ pub fn build(
         handles,
         custody,
         host: None,
+        wanted: None,
         bindings,
         programs,
         scripts,
@@ -747,6 +800,7 @@ fn allow_grant(
         handles,
         custody,
         host: None,
+        wanted: None,
         bindings,
         programs,
         scripts: Vec::new(),

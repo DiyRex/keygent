@@ -12,6 +12,7 @@ use crate::proto::msg::{
     self, Approve, Class, ErrMsg, GrantCreate, Hello, ListEntry, PendingGrant, StatusReply,
     Welcome, code, gstate,
 };
+use crate::proto::tags::proto as t;
 use crate::vault::index::Mode;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -162,6 +163,7 @@ fn handle(shared: &Arc<Shared>, mut s: UnixStream) {
         ty::APPROVE => approve(shared, &mut s, &req.payload, &nb, &hello.nonce),
         ty::DENY => deny(shared, &mut s, &req.payload),
         ty::UNTRUST => untrust(shared, &mut s, &req.payload),
+        ty::REQUEST_HANDLE => request_handle(shared, &mut s, &req.payload),
         ty::AUDIT_VERIFY if msg::expect_empty(&req.payload).is_ok() => audit_verify(shared, &mut s),
         ty::RUN => run_grant(shared, s, &req.payload),
         ty::STATUS if msg::expect_empty(&req.payload).is_ok() => status(shared, &mut s),
@@ -406,6 +408,10 @@ fn await_grant(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
 fn pending(shared: &Shared, s: &mut UnixStream) {
     let Some(list) = with_state(shared, |st| {
         grant::prune(&mut st.grants);
+        let index = &st.vault.index;
+        // a request is answered once the human added that secret
+        st.grants
+            .retain(|g| g.wanted.as_ref().is_none_or(|h| index.get(h).is_none()));
         st.grants
             .iter()
             .filter(|g| g.state == GState::Pending)
@@ -494,6 +500,10 @@ pub(super) fn approve_pending(
     if !crypto::ct_eq(&g.key, key) {
         return Err(Error::Policy(PolicyMsg::Changed));
     }
+    // a request for a missing secret carries no value to approve: `keygent add` answers it
+    if let Some(h) = &g.wanted {
+        return Err(Error::AddRequested(h.clone()));
+    }
     if remember && g.unbound {
         return Err(Error::Policy(PolicyMsg::NoRemember));
     }
@@ -549,6 +559,42 @@ pub(super) fn deny_pending(
         rec.channel = Some(channel);
         // denial only removes capability, so a failed audit append doesn't undo it
         let _ = st.audit(&shared.dirs, &rec);
+    }
+}
+
+/// `RequestHandle{handle, why?}` (K1, agent-safe): queue "please add a secret named `handle`" for the human. Only
+/// names an absent handle; the reason is agent text, so it is shown escaped and never audited.
+fn request_handle(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
+    let Ok((handle, why)) = msg::decode_request_handle(payload) else {
+        return bad_request(s);
+    };
+    if let Err(e) = crate::vault::names::check_handle(&handle) {
+        return send_error(s, &e);
+    }
+    let r = with_state(shared, |st| {
+        if st.vault.index.get(&handle).is_some() {
+            return Ok(1u32);
+        }
+        let g = grant::handle_request(&handle, why.as_deref())?;
+        let mut rec = crate::vault::audit::Record::new("handle_request");
+        rec.handles = vec![handle.clone()];
+        rec.decision = Some("pending");
+        st.audit(&shared.dirs, &rec)?;
+        grant::insert(&mut st.grants, g)?;
+        Ok::<_, Error>(0u32)
+    });
+    match r {
+        Some(Ok(n)) => {
+            shared.decided.notify_all();
+            match msg::encode_u32(t::COUNT, n) {
+                Ok(p) => {
+                    let _ = frame::write(s, ty::OK, &p);
+                }
+                Err(_) => bad_request(s),
+            }
+        }
+        Some(Err(e)) => send_error(s, &e),
+        None => {}
     }
 }
 
