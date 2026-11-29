@@ -256,6 +256,40 @@ pub fn ls(a: Args) -> Result<()> {
     Ok(())
 }
 
+/// `keygent exposed [--mark <handle>]` (SPEC §6.4): list exposed handles, or mark one (agent-safe: it only adds
+/// exposure; `keygent rotate` clears it).
+pub fn exposed(a: Args) -> Result<()> {
+    let d = platform::dirs()?;
+    if let Some(h) = a.value("--mark") {
+        crate::vault::names::check_handle(h)?;
+        let mut c = client::connect(&d, Class::Run)?;
+        let p = msg::encode_request_handle(h, None).map_err(|_| Error::TooLarge("1 MiB"))?;
+        let f = c.request(ty::MARK_EXPOSED, &p)?;
+        if f.ty != ty::OK {
+            return Err(Error::BrokerUnverified);
+        }
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            crate::error::exposed_notice(h).trim_end()
+        );
+        return Ok(());
+    }
+    if !a.pos.is_empty() {
+        return Err(Error::Usage("keygent exposed [--mark <handle>]"));
+    }
+    let mut c = client::connect(&d, Class::Run)?;
+    let f = c.request(ty::LIST, &[])?;
+    let entries = msg::decode_list(&f.payload).map_err(|_| Error::BrokerUnverified)?;
+    let mut out = String::new();
+    for e in entries.iter().filter(|e| e.exposed) {
+        out.push_str(&e.handle);
+        out.push('\n');
+    }
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    Ok(())
+}
+
 /// Handles under custody (their commands get format-preserving stand-ins, never the value; ADR 0022).
 pub(super) fn custody_handles(d: &Dirs) -> Result<Vec<String>> {
     let mut c = client::connect(d, Class::Run)?;

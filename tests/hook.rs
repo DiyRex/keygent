@@ -362,6 +362,8 @@ fn prompt_hook_blocks_vault_values_and_key_shapes_before_any_observer() {
         "{out}"
     );
     assert!(!seen.exists());
+    // Claude Code may still keep the blocked text in local history: the handle is exposed (SPEC §6.4)
+    assert_eq!(run(&root, &["exposed"], &[]).1, "do/token\n");
 
     // a clean prompt reaches the observer unchanged, and keygent adds nothing of its own
     let (code, out, _) = hook_event(&root, "prompt", &chain, &prompt("list my droplets"));
@@ -408,6 +410,35 @@ fn post_hook_redacts_tool_output_before_the_model_and_observers() {
     let (code, out, _) = hook_event(&root, "post", &chain, clean);
     assert_eq!((code, out.as_str()), (0, ""));
     assert!(seen.exists());
+
+    // SPEC §6.4: the value reached a tool's raw output, so the handle is exposed (listed, flagged, audited) …
+    let (code, out, _) = run(&root, &["exposed"], &[]);
+    assert_eq!((code, out.as_str()), (0, "do/token\n"));
+    assert!(run(&root, &["ls"], &[]).1.contains("EXPOSED — rotate it"));
+    let audit = std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        audit.contains(r#""event":"exposed","handles":["do/token"],"channel":"hook""#),
+        "{audit}"
+    );
+    // … each run using it says so in one line …
+    let proj = root.0.join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    let (code, _, err) =
+        run_in(&root, &proj, &["run", "--", "T={{keygent:do/token}} true"]).finish();
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains(
+            "keygent: do/token was exposed — rotate it, then run 'keygent rotate do/token'"
+        ),
+        "{err}"
+    );
+    // … and a rotation clears it; `--mark` (agent-safe) can only add it back
+    let (code, _, err) = run(&root, &["rotate", "do/token"], &[PASS, &canary()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(run(&root, &["exposed"], &[]).1, "");
+    assert_eq!(run(&root, &["exposed", "--mark", "do/token"], &[]).0, 0);
+    assert_eq!(run(&root, &["exposed"], &[]).1, "do/token\n");
+    assert_ne!(run(&root, &["exposed", "--mark", "no/such"], &[]).0, 0);
     assert_no_plaintext(&root, &c);
 }
 
