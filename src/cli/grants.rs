@@ -34,7 +34,8 @@ fn parse_id(s: &str) -> Result<[u8; GRANT_ID_LEN]> {
     Ok(id)
 }
 
-const WAITING: &str = "keygent: waiting for approval — ask the user to run 'keygent approve'";
+pub(super) const WAITING: &str =
+    "keygent: waiting for approval — ask the user to run 'keygent approve'";
 
 /// `capture <handle> -- '<command>'` (SPEC §5.9): like `run`, but the broker stores stdout (trimmed) as a new handle
 /// and never returns it. Agent-safe: it can only create.
@@ -100,16 +101,75 @@ fn run_inner(a: &Args, words: &[String], capture: Option<&String>) -> Result<()>
             id
         }
     };
-    // wait for the decision (returns at once when already approved)
-    let mut c = client::connect(&d, Class::Run)?;
+    await_decision(&d, &id)?;
+    stream(&d, &id)
+}
+
+/// Wait for the human's decision (returns at once when already approved; a denial or timeout is an error).
+pub(super) fn await_decision(d: &platform::Dirs, id: &[u8; GRANT_ID_LEN]) -> Result<()> {
+    let mut c = client::connect(d, Class::Run)?;
     c.no_read_timeout()?;
-    let p = msg::encode_grant(&id, None).map_err(|_| Error::Internal(150))?;
+    let p = msg::encode_grant(id, None).map_err(|_| Error::Internal(150))?;
     let f = c.request(ty::AWAIT_GRANT, &p)?;
     if f.ty != ty::GRANT_DECISION {
         return Err(Error::BrokerUnverified);
     }
-    drop(c);
-    stream(&d, &id)
+    Ok(())
+}
+
+/// What a captured run printed (already redacted by the broker) and its exit code.
+pub(super) struct Captured {
+    pub(super) stdout: Vec<u8>,
+    pub(super) stderr: Vec<u8>,
+    pub(super) code: u32,
+    /// Output beyond `cap` bytes per stream was dropped.
+    pub(super) truncated: bool,
+}
+
+/// `Run{id}` with the output collected instead of printed (the MCP `run` tool), at most `cap` bytes per stream.
+pub(super) fn run_captured(
+    d: &platform::Dirs,
+    id: &[u8; GRANT_ID_LEN],
+    cap: usize,
+) -> Result<Captured> {
+    let mut c = client::connect(d, Class::Run)?;
+    c.no_read_timeout()?;
+    c.send(
+        ty::RUN,
+        &msg::encode_grant(id, None).map_err(|_| Error::Internal(151))?,
+    )?;
+    let mut r = Captured {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        code: 0,
+        truncated: false,
+    };
+    loop {
+        let f = c.recv().map_err(|_| Error::Broker(msg::code::INTERNAL))?;
+        match f.ty {
+            ty::STDOUT | ty::STDERR => {
+                let (data, _) =
+                    msg::decode_data(&f.payload, false).map_err(|_| Error::BrokerUnverified)?;
+                let buf = if f.ty == ty::STDOUT {
+                    &mut r.stdout
+                } else {
+                    &mut r.stderr
+                };
+                let room = cap.saturating_sub(buf.len());
+                if data.len() > room {
+                    r.truncated = true;
+                }
+                buf.extend_from_slice(data.get(..room.min(data.len())).unwrap_or_default());
+            }
+            ty::EXIT => {
+                r.code = msg::decode_u32(&f.payload, t::EXIT_CODE)
+                    .map_err(|_| Error::BrokerUnverified)?;
+                return Ok(r);
+            }
+            ty::ERR => return Err(client::err_from(&f)),
+            _ => return Err(Error::BrokerUnverified),
+        }
+    }
 }
 
 /// Ask the broker to build a grant for `cmd` run in `cwd`; returns its id and state (approved or pending).
@@ -298,21 +358,32 @@ pub fn request(a: Args) -> Result<()> {
             "keygent request <handle> [--for \"<reason>\"]",
         ));
     };
+    let line = request_handle(&platform::dirs()?, handle, a.value("--for"))?;
+    let _ = writeln!(std::io::stderr(), "{line}");
+    Ok(())
+}
+
+/// Queue "please add `handle`" (K1); returns the one line for the agent.
+pub(super) fn request_handle(
+    d: &platform::Dirs,
+    handle: &str,
+    why: Option<&str>,
+) -> Result<String> {
     vault::names::check_handle(handle)?;
-    let why = a.value("--for");
-    let d = platform::dirs()?;
-    let mut c = client::connect(&d, Class::Hook)?;
+    let mut c = client::connect(d, Class::Hook)?;
     let p = msg::encode_request_handle(handle, why).map_err(|_| Error::TooLarge("1 MiB"))?;
     let f = c.request(ty::REQUEST_HANDLE, &p)?;
     if f.ty != ty::OK {
         return Err(Error::BrokerUnverified);
     }
-    let line = match msg::decode_u32(&f.payload, t::COUNT).map_err(|_| Error::BrokerUnverified)? {
-        0 => format!("keygent: asked the user to add {handle} — retry once 'keygent ls' lists it"),
-        _ => format!("keygent: {handle} already exists — use {{{{keygent:{handle}}}}}"),
-    };
-    let _ = writeln!(std::io::stderr(), "{line}");
-    Ok(())
+    Ok(
+        match msg::decode_u32(&f.payload, t::COUNT).map_err(|_| Error::BrokerUnverified)? {
+            0 => format!(
+                "keygent: asked the user to add {handle} — retry once 'keygent ls' lists it"
+            ),
+            _ => format!("keygent: {handle} already exists — use {{{{keygent:{handle}}}}}"),
+        },
+    )
 }
 
 pub fn deny(a: Args) -> Result<()> {
