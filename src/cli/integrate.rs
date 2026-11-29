@@ -640,6 +640,132 @@ fn merged(mut root: Value, launcher: &str, remove: bool) -> Result<(Value, usize
     Ok((root, parallel))
 }
 
+/// `doctor`'s Claude Code checks: hooks present with a live launcher, unchained hooks beside them, deny rules, and the
+/// sandbox socket allowance (macOS). Read-only.
+pub(super) fn checks(out: &mut super::doctor::Checks) {
+    use super::doctor::Level;
+    let path = match home() {
+        Ok(h) => h.join(".claude").join("settings.json"),
+        Err(_) => return,
+    };
+    let root = match std::fs::read(&path) {
+        Ok(b) => match json::parse(&b) {
+            Some(v) => v,
+            None => {
+                out.push((
+                    Level::Fail,
+                    "~/.claude/settings.json is not valid JSON: Claude Code skips it".into(),
+                ));
+                return;
+            }
+        },
+        Err(_) => {
+            out.push((
+                Level::Warn,
+                "Claude Code: not integrated — run 'keygent integrate claude'".into(),
+            ));
+            return;
+        }
+    };
+    let mut parallel = 0usize;
+    for ev in &EVENTS {
+        let groups = match root.get("hooks").and_then(|h| h.get(ev.name)) {
+            Some(Value::Arr(g)) => g.clone(),
+            _ => Vec::new(),
+        };
+        let ours = groups.iter().find_map(|g| match g.get("hooks") {
+            Some(Value::Arr(hs)) => hs.iter().find(|h| is_ours_sub(h, Some(ev.sub))).cloned(),
+            _ => None,
+        });
+        match ours {
+            None => out.push((
+                Level::Fail,
+                format!(
+                    "hook {} ({}) missing — run 'keygent integrate claude'",
+                    ev.sub, ev.name
+                ),
+            )),
+            Some(h) => {
+                let cmd = h.get("command").and_then(Value::as_str).unwrap_or_default();
+                if Path::new(cmd).is_file() {
+                    out.push((
+                        Level::Ok,
+                        format!("hook {} ({}) installed", ev.sub, ev.name),
+                    ));
+                } else {
+                    out.push((
+                        Level::Fail,
+                        format!(
+                            "hook {} points at a missing binary — run 'keygent integrate claude'",
+                            ev.sub
+                        ),
+                    ));
+                }
+            }
+        }
+        parallel = parallel.saturating_add(
+            groups
+                .iter()
+                .filter(|g| {
+                    !matches!(g.get("hooks"), Some(Value::Arr(hs)) if hs.iter().any(is_ours))
+                        && overlaps(ev, g)
+                })
+                .count(),
+        );
+    }
+    out.push(if parallel == 0 {
+        (Level::Ok, "no other hooks run beside keygent's".into())
+    } else {
+        (Level::Warn, format!("{parallel} other hook(s) run beside keygent's (unchained) — re-run 'keygent integrate claude'"))
+    });
+    let deny: Vec<&str> = match root.get("permissions").and_then(|p| p.get("deny")) {
+        Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let missing = deny_rules()
+        .iter()
+        .filter(|r| !deny.contains(&r.as_str()))
+        .count();
+    out.push(if missing == 0 {
+        (Level::Ok, "permissions.deny backstop rules present".into())
+    } else {
+        (
+            Level::Warn,
+            format!(
+                "{missing} permissions.deny rule(s) missing — re-run 'keygent integrate claude'"
+            ),
+        )
+    });
+    let sandbox_on = root.get("sandbox").and_then(|s| s.get("enabled")) == Some(&Value::Bool(true));
+    let socks: Vec<&str> = match root
+        .get("sandbox")
+        .and_then(|s| s.get("network"))
+        .and_then(|n| n.get("allowUnixSockets"))
+    {
+        Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let missing_sock = sandbox_sockets()
+        .iter()
+        .any(|s| !socks.contains(&s.as_str()));
+    out.push(match (sandbox_on, missing_sock) {
+        (true, true) => (
+            Level::Fail,
+            "sandbox on, but the broker socket isn't allowed — run 'keygent integrate claude'"
+                .into(),
+        ),
+        (true, false) => (
+            Level::Ok,
+            "sandbox on: runs from it need a human approval (ADR 0032)".into(),
+        ),
+        (false, _) => (
+            Level::Ok,
+            "Claude Code sandbox off in user settings (project settings may still turn it on)"
+                .into(),
+        ),
+    });
+}
+
 pub fn claude(a: Args) -> Result<()> {
     if a.pos.as_slice() != ["claude"] {
         return Err(Error::Usage("keygent integrate claude [--remove]"));
