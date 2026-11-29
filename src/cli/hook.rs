@@ -33,7 +33,7 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn deny(reason: &str) -> Value {
+pub(super) fn deny(reason: &str) -> Value {
     Value::Obj(vec![(
         "hookSpecificOutput".into(),
         Value::Obj(vec![
@@ -244,6 +244,15 @@ fn rank(d: &str) -> u8 {
         "allow" => 1,
         _ => 0,
     }
+}
+
+/// The chain alone (keygent itself had nothing to change): decisions, context and rewrites combine as in `compose`.
+pub(super) fn compose_pass(
+    input: &Value,
+    chain: &[Chained],
+    run: &mut dyn FnMut(&Value, &str) -> Option<Ran>,
+) -> Out {
+    compose(input, Own::Pass, chain, run)
 }
 
 /// Compose keygent's step with the chained hooks, in order (`run` executes one hook on one payload).

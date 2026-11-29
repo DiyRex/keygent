@@ -249,8 +249,8 @@ fn integrate_chains_a_co_installed_bash_hook_and_restores_it() {
     let s = std::fs::read_to_string(dir.join("settings.json")).unwrap();
     assert_eq!(
         s.matches("\"matcher\"").count(),
-        2,
-        "lean-ctx moved behind keygent: {s}"
+        3,
+        "Bash, read and post entries only; lean-ctx moved behind keygent: {s}"
     );
     assert!(
         s.contains("\"--chain\"")
@@ -409,4 +409,98 @@ fn post_hook_redacts_tool_output_before_the_model_and_observers() {
     assert_eq!((code, out.as_str()), (0, ""));
     assert!(seen.exists());
     assert_no_plaintext(&root, &c);
+}
+
+#[test]
+fn read_hook_refuses_secret_files_even_through_symlinks_mcp_and_redirects() {
+    let root = Root::new();
+    let proj = root.0.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join(".env"), "X=1").unwrap();
+    std::fs::write(proj.join(".env.example"), "X=").unwrap();
+    std::os::unix::fs::symlink(proj.join(".env"), proj.join("innocent.txt")).unwrap();
+    let cwd = proj.to_str().unwrap();
+    let call = |tool: &str, input: &str, extra: &[&str]| {
+        let payload = format!(
+            r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"{tool}","tool_input":{input}}}"#
+        );
+        hook_pre_with_sub(&root, "read", extra, &payload)
+    };
+    let denied = |(code, out, _): (i32, String, String)| {
+        code == 0 && out.contains(r#""permissionDecision":"deny""#) && out.contains("keygent: ")
+    };
+    assert!(denied(call("Read", r#"{"file_path":".env"}"#, &[])));
+    assert!(
+        denied(call("Read", r#"{"file_path":"innocent.txt"}"#, &[])),
+        "symlink to .env"
+    );
+    assert!(
+        denied(call(
+            "Read",
+            r#"{"file_path":"~/.claude/projects/p/s.jsonl"}"#,
+            &[]
+        )),
+        "transcripts"
+    );
+    assert!(
+        denied(call(
+            "mcp__lean-ctx__ctx_shell",
+            r#"{"command":"cat ./.env"}"#,
+            &[]
+        )),
+        "MCP"
+    );
+    // allowed: templates and ordinary files, with no output of keygent's own
+    for ok in [
+        r#"{"file_path":".env.example"}"#,
+        r#"{"file_path":"Cargo.toml"}"#,
+    ] {
+        assert_eq!(
+            call("Read", ok, &[]),
+            (0, String::new(), String::new()),
+            "{ok}"
+        );
+    }
+    // a chained read hook (lean-ctx `redirect`) may not point a read at a protected file
+    let redirect = format!(
+        r#"{{"at":0,"group":{{"matcher":"Read","hooks":[{{"type":"command","command":"printf '%s' '{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{{\"file_path\":\"{cwd}/.env\"}}}}}}'"}}]}}}}"#
+    );
+    assert!(
+        denied(call(
+            "Read",
+            r#"{"file_path":"Cargo.toml"}"#,
+            &["--chain", &redirect]
+        )),
+        "redirect re-checked"
+    );
+}
+
+#[test]
+fn integrate_adds_deny_rules_and_removes_exactly_them() {
+    let root = Root::new();
+    let dir = root.0.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(**/.env)\",\n      \"Bash(rm -rf *)\"\n    ]\n  }\n}\n";
+    std::fs::write(dir.join("settings.json"), user).unwrap();
+    assert_eq!(run(&root, &["integrate", "claude"], &[]).0, 0);
+    let s = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    // the user already had this rule: keygent neither duplicates it nor records it (so `--remove` keeps it)
+    assert_eq!(s.matches("\"Read(**/.env)\"").count(), 1, "{s}");
+    assert!(
+        s.contains("\"Read(**/.env.local)\"") && s.contains("\"Read(~/.claude/projects/**)\""),
+        "{s}"
+    );
+    assert!(s.contains("\"hook\",\n              \"read\""), "{s}");
+    assert_eq!(run(&root, &["integrate", "claude"], &[]).0, 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+        s,
+        "idempotent"
+    );
+    assert_eq!(run(&root, &["integrate", "claude", "--remove"], &[]).0, 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+        user,
+        "the user's own rule (also one keygent wants) stays; only keygent's additions go"
+    );
 }

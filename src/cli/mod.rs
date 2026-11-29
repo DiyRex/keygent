@@ -13,6 +13,8 @@ mod hook;
 #[cfg(unix)]
 mod hook_events;
 #[cfg(unix)]
+mod hook_read;
+#[cfg(unix)]
 mod integrate;
 mod recovery;
 #[cfg(unix)]
@@ -172,14 +174,20 @@ fn run(argv: &[String]) -> Result<()> {
             let mut chain = Vec::new();
             let mut it = rest.iter().skip(1);
             while let Some(flag) = it.next() {
-                if flag == "--keep-empty" {
-                    continue; // recorded for `integrate --remove`; no effect at run time
+                // recorded for `integrate --remove` (exact undo); no effect at run time
+                match flag.as_str() {
+                    "--keep-empty" | "--created-deny" | "--created-permissions" => continue,
+                    "--added-deny" => {
+                        let _ = it.next();
+                        continue;
+                    }
+                    _ => {}
                 }
                 match (flag.as_str(), it.next()) {
                     ("--chain", Some(spec)) => chain.push(spec.clone()),
                     _ => {
                         return Err(Error::Usage(
-                            "keygent hook pre|prompt|post [--chain '<hook json>']…",
+                            "keygent hook pre|prompt|post|read [--chain '<hook json>']…",
                         ));
                     }
                 }
@@ -188,8 +196,9 @@ fn run(argv: &[String]) -> Result<()> {
                 Some("pre") => hook::pre(&chain),
                 Some("prompt") => hook_events::prompt(&chain),
                 Some("post") => hook_events::post(&chain),
+                Some("read") => hook_read::read(&chain),
                 _ => Err(Error::Usage(
-                    "keygent hook pre|prompt|post [--chain '<hook json>']…",
+                    "keygent hook pre|prompt|post|read [--chain '<hook json>']…",
                 )),
             }
         }

@@ -38,10 +38,6 @@ pub use windows::Os;
 pub struct Dirs {
     pub data: PathBuf,
     /// `config/config.toml` and `global.toml` (FORMATS §4).
-    #[expect(
-        dead_code,
-        reason = "config.toml and the global manifest are read from Phase 3 on"
-    )]
     pub config: PathBuf,
     pub state: PathBuf,
     /// Broker runtime dir (socket, `broker.lock`): fixed per user, owner-only.

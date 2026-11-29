@@ -73,6 +73,7 @@
 | Agent plants a `pinentry`/`fprintd-verify` or passes `LD_PRELOAD` to the dialog | T2 | Fixed root-owned, non-writable paths only, no `PATH`; allowlisted, validated desktop env only; helper non-dumpable (ADR 0025) |
 | Co-installed observer (lean-ctx `observe`, a Read cache) records a pasted secret or a secret in tool output | T1 | `integrate claude` chains them behind `hook prompt`/`hook post`: they get the blocked or redacted payload only (ADR 0026). Unhooked events (`Stop`, `PreCompact`, `Session*`) get only the transcript path; the transcript held redacted text in the 2.1.332 runs |
 | Redaction can't run mid-hook while the vault is unsealed (broker restart, rate limit) | T1 | the text is withheld (`‹keygent: withheld …›`), never passed with the generic detectors only (ADR 0026) |
+| Agent reads `.env`, the vault, transcripts or SSH/AWS keys with file tools (incl. Grep, symlinks, MCP tools) | T2 (file tools) / T1 (MCP args) | `permissions.deny` rules Claude Code enforces in every mode (block Read, filter Grep) + `hook read` on resolved paths and MCP arguments; Bash needs Claude Code's sandbox (ADR 0027) |
 | Agent disables keygent with an environment switch | T2 | No such switch exists for the hook, the dialog or the broker (unlike co-installed tools' `*_DISABLED` vars) |
 | Agent floods bad auth proofs to stall the human | T2 | per-connection delay, correct proofs never delayed, reserved connections |
 | Agent floods grants to bury a malicious one among benign ones | T2 | 16 pending max, dedupe, id required with several pending, FIFO prompts |

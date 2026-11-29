@@ -37,10 +37,11 @@ also lists `lean-ctx raw "cmd"`, `doctor` and `uninstall`.
    in output that keygent didn't produce (for example `Read` of a plaintext `.env`). **Action:** finish the Phase 3
    `prompt` and `post` hooks and chain `observe` behind them, so lean-ctx only ever sees blocked or redacted payloads
    (ADR 0002, problem 2). Top Phase 3 item.
-2. **`redirect` and `read-dedup` on file reads** (verified matchers). A third-party read hook running in parallel with
+2. **Done (ADR 0027):** `redirect` chains behind `hook read` (its rewrites are checked again); `read-dedup` sees only
+   redacted output (ADR 0026). **`redirect` and `read-dedup` on file reads** (verified matchers). A third-party read hook running in parallel with
    keygent's planned `.env`/vault read-deny could cache a file's content first. **Action:** the Phase 3 read-deny hook
    chains read-matcher groups exactly like the Bash chain. `integrate` already moves only Bash-only groups today.
-3. **MCP tools** (`ctx_read`, `ctx_shell`, …) are tool calls named `mcp__lean-ctx__*`. They pass through PreToolUse,
+3. **Arguments covered (ADR 0027):** `hook read` checks every path-like string of `mcp__*` calls. **MCP tools** (`ctx_read`, `ctx_shell`, …) are tool calls named `mcp__lean-ctx__*`. They pass through PreToolUse,
    but not under the `Bash` or `Read` matchers. **Action:** extend keygent's read-deny matcher to MCP file and shell
    tools, and check whether Claude Code's sandbox file deny applies to MCP server processes (spike). The vault itself
    is ciphertext, so the exposure is plaintext `.env` files (`keygent import --delete` removes them).
