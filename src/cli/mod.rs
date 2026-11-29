@@ -5,6 +5,8 @@
 mod client;
 mod cmds;
 mod console;
+#[cfg(unix)]
+mod doctor;
 mod dotenv;
 #[cfg(unix)]
 mod grants;
@@ -58,7 +60,7 @@ Secrets:  add <handle> [--env NAME] [--description TEXT] [--no-custody] [--multi
           edit --settings [--ttl-max SECS] [--idle SECS] [--run-max-minutes N] [--remember on|off]
                           [--default-mode MODE]
           import <.env file> [--overwrite] [--delete]
-Agents:   integrate claude [--remove]   (Claude Code hooks)
+Agents:   integrate claude [--remove]   (Claude Code hooks) · doctor [--report]   (checks, paste-safe)
           mcp   (stdio MCP server for any agent: list_handles, run, http_request, db_query, request_handle)
           mcp-wrap [--max-runtime 4h] -- '<MCP server command>'   (run another MCP server under keygent)
 Other:    version · help
@@ -313,6 +315,12 @@ fn run(argv: &[String]) -> Result<()> {
         "rename" => cmds::rename(Args::parse(&rest, &[], "keygent rename <old> <new>")?),
         #[cfg(unix)]
         "ls" => session::ls(Args::parse(&rest, &[], "keygent ls")?),
+        #[cfg(unix)]
+        "doctor" => doctor::doctor(Args::parse(
+            &rest,
+            &[("--report", false)],
+            "keygent doctor [--report]",
+        )?),
         #[cfg(unix)]
         "exposed" => session::exposed(Args::parse(
             &rest,

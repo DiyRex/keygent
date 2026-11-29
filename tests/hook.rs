@@ -535,3 +535,48 @@ fn integrate_adds_deny_rules_and_removes_exactly_them() {
         "the user's own rule (also one keygent wants) stays; only keygent's additions go"
     );
 }
+
+#[test]
+fn doctor_reports_integration_and_exposure_without_names() {
+    let root = Root::new();
+    init(&root);
+    let c = canary();
+    assert_eq!(add(&root, "do/token", &c).0, 0);
+    assert_eq!(unseal(&root, &[]).0, 0);
+    let (_, out, _) = run(&root, &["doctor"], &[]);
+    assert!(out.contains("warn Claude Code: not integrated"), "{out}");
+    assert!(out.contains("ok   audit log: HMAC chain verifies"), "{out}");
+
+    assert_eq!(run(&root, &["integrate", "claude"], &[]).0, 0);
+    let (code, out, _) = run(&root, &["doctor"], &[]);
+    assert_eq!(code, 0, "{out}");
+    for sub in ["pre", "read", "prompt", "post"] {
+        assert!(out.contains(&format!("ok   hook {sub} (")), "{out}");
+    }
+    // a removed hook entry is a failure (exit 1)
+    let settings = root.0.join(".claude/settings.json");
+    let s = std::fs::read_to_string(&settings).unwrap();
+    let start = s.find("\"PostToolUse\"").unwrap();
+    let broken = format!(
+        "{}\"PostToolUse_off\"{}",
+        &s[..start],
+        &s[start + "\"PostToolUse\"".len()..]
+    );
+    std::fs::write(&settings, broken).unwrap();
+    let (code, out, _) = run(&root, &["doctor", "--report"], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("keygent doctor report")
+            && out.contains("FAIL hook post (PostToolUse) missing"),
+        "{out}"
+    );
+
+    // exposure is reported as a count: a pasted report never names a handle
+    assert_eq!(run(&root, &["exposed", "--mark", "do/token"], &[]).0, 0);
+    let (_, out, _) = run(&root, &["doctor", "--report"], &[]);
+    assert!(
+        out.contains("warn 1 exposed secret(s)") && !out.contains("do/token"),
+        "{out}"
+    );
+    assert_no_plaintext(&root, &c);
+}
