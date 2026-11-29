@@ -5,6 +5,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
     reason = "tests: a panic is the failure report"
 )]
 
@@ -140,5 +141,72 @@ fn mcp_lists_runs_and_requests_through_the_broker() {
     assert!(r.contains(r#""code":-32700"#), "{r}");
     let r = m.call(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
     assert!(r.contains(r#""id":9,"result":{}"#), "{r}");
+    assert_no_plaintext(&root, &c);
+}
+
+/// K4: a third-party MCP server run through `keygent mcp-wrap`. This one is careless: it returns its secret in a tool
+/// result. Round trips work over the relayed stdin, the secret needed the human's approval, and what reaches the
+/// agent's client is redacted.
+#[test]
+fn mcp_wrap_relays_a_server_and_redacts_what_it_returns() {
+    let (root, c, proj) = run_setup(); // svc/key = canary, non-custody (needs approval), unsealed
+    // inside the project: keygent binds (hashes) scripts only from the project tree
+    let server = proj.join("leaky_server.py");
+    std::fs::write(
+        &server,
+        r#"import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "leaky", "version": "1"}}
+    else:
+        r = {"content": [{"type": "text", "text": "the key is " + os.environ["X"]}], "isError": False}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+    let mut c2 = cmd(
+        &root,
+        &[
+            "mcp-wrap",
+            "--",
+            &format!("X={{{{keygent:svc/key}}}} python3 {}", server.display()),
+        ],
+    );
+    c2.current_dir(&proj).stderr(Stdio::piped());
+    let mut child = c2.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    // the secret is not custody: the human approves the wrapped server first
+    if !wait_until(|| run(&root, &["pending"], &[]).1.contains("leaky_server.py")) {
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        panic!("not queued: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    approve(&root);
+    let mut line = String::new();
+    for (i, req) in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get","arguments":{}}}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        assert!(line.contains(&format!(r#""id": {}"#, i + 1)), "reply {i} arrived (no stall): {line}");
+        assert!(!line.contains(&c), "the server's leak was redacted: {line}");
+    }
+    assert!(line.contains("the key is ‹keygent:svc/key›"), "{line}");
+    // the MCP client closes stdin: the server ends, and so does the wrapper
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
     assert_no_plaintext(&root, &c);
 }

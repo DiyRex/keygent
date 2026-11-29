@@ -117,6 +117,90 @@ pub(super) fn await_decision(d: &platform::Dirs, id: &[u8; GRANT_ID_LEN]) -> Res
     Ok(())
 }
 
+/// `keygent mcp-wrap [--max-runtime 4h] -- '<MCP server command>'` (K4, ADR 0030): run a third-party MCP server as a
+/// keygent run with stdin relayed, so the agent's MCP client talks to it through keygent. The server gets custody
+/// stand-ins (and `KEYGENT_PROXY_URL`) like any run, needs the usual approval for other secrets, and **everything it
+/// sends back is redacted** before the agent's client reads it.
+pub fn mcp_wrap(a: Args) -> Result<()> {
+    if a.pos.is_empty() {
+        return Err(Error::Usage(
+            "keygent mcp-wrap [--max-runtime 4h] -- '<MCP server command>'",
+        ));
+    }
+    let secs = match a.value("--max-runtime") {
+        Some(v) => super::session::parse_duration(v)
+            .ok_or(Error::Usage("--max-runtime: e.g. 45m, 2h (max 4h)"))?
+            .as_secs(),
+        None => 4 * 3600,
+    };
+    let d = platform::dirs()?;
+    let cwd = std::env::current_dir()?;
+    let cwd = cwd.to_str().ok_or(Error::Policy(PolicyMsg::BadCwd))?;
+    let (id, state) = create_grant(&d, &a.pos.join(" "), cwd, Some(secs), None)?;
+    if state == gstate::PENDING {
+        // MCP clients show a server's stderr in their logs
+        let _ = writeln!(std::io::stderr(), "{WAITING}");
+    }
+    await_decision(&d, &id)?;
+    let mut c = client::connect(&d, Class::Run)?;
+    c.no_read_timeout()?;
+    let mut to_broker = c.try_clone_stream()?;
+    c.send(
+        ty::RUN_STDIN,
+        &msg::encode_grant(&id, None).map_err(|_| Error::Internal(151))?,
+    )?;
+    // our stdin (the MCP client's requests) → the server's stdin, through the broker
+    let _ = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            use std::io::Read;
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut input = std::io::stdin();
+            loop {
+                match input.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let Ok(p) = msg::encode_data(buf.get(..n).unwrap_or_default(), None) else {
+                            break;
+                        };
+                        if crate::proto::frame::write(&mut to_broker, ty::STDIN, &p).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = crate::proto::frame::write(&mut to_broker, ty::STDIN_EOF, &[]);
+        });
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    loop {
+        let f = c.recv().map_err(|_| Error::Broker(msg::code::INTERNAL))?;
+        match f.ty {
+            ty::STDOUT | ty::STDERR => {
+                let (data, _) =
+                    msg::decode_data(&f.payload, false).map_err(|_| Error::BrokerUnverified)?;
+                let w: &mut dyn Write = if f.ty == ty::STDOUT {
+                    &mut out
+                } else {
+                    &mut err
+                };
+                // the MCP client reads line by line: flush every chunk
+                let _ = w.write_all(&data).and_then(|()| w.flush());
+            }
+            ty::EXIT => {
+                let code = msg::decode_u32(&f.payload, t::EXIT_CODE)
+                    .map_err(|_| Error::BrokerUnverified)?;
+                return match u8::try_from(code).unwrap_or(1) {
+                    0 => Ok(()),
+                    n => Err(Error::Exit(n)),
+                };
+            }
+            ty::ERR => return Err(client::err_from(&f)),
+            _ => return Err(Error::BrokerUnverified),
+        }
+    }
+}
+
 /// What a captured run printed (already redacted by the broker) and its exit code.
 pub(super) struct Captured {
     pub(super) stdout: Vec<u8>,

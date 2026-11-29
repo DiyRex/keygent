@@ -166,7 +166,8 @@ fn handle(shared: &Arc<Shared>, mut s: UnixStream) {
         ty::REQUEST_HANDLE => request_handle(shared, &mut s, &req.payload),
         ty::HTTP_REQUEST => http_request(shared, &mut s, &req.payload),
         ty::AUDIT_VERIFY if msg::expect_empty(&req.payload).is_ok() => audit_verify(shared, &mut s),
-        ty::RUN => run_grant(shared, s, &req.payload),
+        ty::RUN => run_grant(shared, s, &req.payload, false),
+        ty::RUN_STDIN => run_grant(shared, s, &req.payload, true),
         ty::STATUS if msg::expect_empty(&req.payload).is_ok() => status(shared, &mut s),
         ty::LIST if msg::expect_empty(&req.payload).is_ok() => list(shared, &mut s),
         ty::REDACT => redact(shared, &mut s, &req.payload),
@@ -769,7 +770,7 @@ pub fn check_host(shared: &Shared, handle: &str, host: &str) -> bool {
 }
 
 /// `Run{grant_id}`: consume an approved grant and execute the command stored in it.
-fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8]) {
+fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8], stdin: bool) {
     let Ok((id, _)) = msg::decode_grant(payload, false) else {
         return bad_request(&mut s);
     };
@@ -869,6 +870,7 @@ fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8]) {
             },
             scratch: g.scratch,
             capture: g.capture.clone(),
+            stdin,
             max_runtime: g.max_runtime,
             redactor: st.redactor.clone(),
             audit: run::EndRecord {
