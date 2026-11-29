@@ -16,6 +16,8 @@ mod hook_events;
 mod hook_read;
 #[cfg(unix)]
 mod integrate;
+#[cfg(unix)]
+mod mcp;
 mod recovery;
 #[cfg(unix)]
 mod rules;
@@ -55,7 +57,8 @@ Secrets:  add <handle> [--env NAME] [--description TEXT] [--no-custody] [--multi
           edit --settings [--ttl-max SECS] [--idle SECS] [--run-max-minutes N] [--remember on|off]
                           [--default-mode MODE]
           import <.env file> [--overwrite] [--delete]
-Agents:   integrate claude [--remove]   (Claude Code hook: rewrites {{keygent:…}} commands)
+Agents:   integrate claude [--remove]   (Claude Code hooks)
+          mcp   (stdio MCP server for any agent: list_handles, run, request_handle)
 Other:    version · help
 ";
 
@@ -218,6 +221,8 @@ fn run(argv: &[String]) -> Result<()> {
             "keygent approve [<id>] [--remember]",
         )?),
         #[cfg(unix)]
+        #[cfg(unix)]
+        "mcp" if rest.is_empty() => mcp::serve(),
         #[cfg(unix)]
         "request" => grants::request(Args::parse(
             &rest,

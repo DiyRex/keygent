@@ -251,8 +251,26 @@ pub fn ls(a: Args) -> Result<()> {
     if !a.pos.is_empty() {
         return Err(Error::Usage("keygent ls"));
     }
-    let d = platform::dirs()?;
-    let mut c = client::connect(&d, Class::Run)?;
+    let out = ls_text(&platform::dirs()?)?;
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    Ok(())
+}
+
+/// Handles under custody (their commands get format-preserving stand-ins, never the value; ADR 0022).
+pub(super) fn custody_handles(d: &Dirs) -> Result<Vec<String>> {
+    let mut c = client::connect(d, Class::Run)?;
+    let f = c.request(ty::LIST, &[])?;
+    let entries = msg::decode_list(&f.payload).map_err(|_| Error::BrokerUnverified)?;
+    Ok(entries
+        .into_iter()
+        .filter(|e| e.custody)
+        .map(|e| e.handle)
+        .collect())
+}
+
+/// The `ls` listing (handles, env names, modes, custody hosts, descriptions; never values).
+pub(super) fn ls_text(d: &Dirs) -> Result<String> {
+    let mut c = client::connect(d, Class::Run)?;
     let f = c.request(ty::LIST, &[])?;
     let entries = msg::decode_list(&f.payload).map_err(|_| Error::BrokerUnverified)?;
     let mut out = String::new();
@@ -284,8 +302,7 @@ pub fn ls(a: Args) -> Result<()> {
         out.push_str(&line);
         out.push('\n');
     }
-    let _ = std::io::stdout().write_all(out.as_bytes());
-    Ok(())
+    Ok(out)
 }
 
 /// Test-profile only: pipe stdin through the broker's `Redact` (exercises the real broker path in tests).
