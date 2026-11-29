@@ -47,6 +47,9 @@ pub mod ty {
     pub const AUDIT_VERIFY: u8 = 56;
     pub const AUDIT_OK: u8 = 57;
     pub const UNTRUST: u8 = 58;
+    /// `RequestHandle{handle, why?}` (agent-safe, K1): ask the human to add a missing secret. Reply `OK` + `COUNT`
+    /// (0 = queued, 1 = it exists already).
+    pub const REQUEST_HANDLE: u8 = 59;
 }
 
 #[derive(Debug, PartialEq, Eq)]

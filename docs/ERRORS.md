@@ -68,7 +68,8 @@ Handles and env names inside messages are cut to 48 characters so every line sta
 
 | Exit | Protocol code | Message |
 |---|---|---|
-| 77 | `PolicyDenied` | `keygent: <handle> is not in the vault — run 'keygent ls' for handles` |
+| 77 | `PolicyDenied` | `keygent: <handle> isn't in the vault — ask the user with 'keygent request <handle>'` |
+| 1 | `AddRequested` | `keygent: no value to approve — answer with 'keygent add <handle>'` |
 | 77 | `PolicyDenied` | `keygent: a script must be a regular file ≤ 16 KiB inside the project to be approved` |
 | 64 | `BadRequest` | `keygent: can't parse this command — check its quotes and placeholders` |
 | 64 | `BadRequest` | `keygent: --remember isn't available for this run (it runs code keygent can't fully show)` |

@@ -473,7 +473,7 @@ Every run that uses an exposed handle prints a one-line reminder to `keygent rot
 | Vault | `init [--own-passphrase]` · `unseal [--ttl]` · `seal` · `status` · `passwd`🔑 · `rekey`🔑 · `recover` · `verify` · `backup` · `restore`🔑 |
 | Secrets | `add`🔑 · `edit`🔑 · `rm`🔑 · `rename`🔑 · `rotate [--undo]`🔑 · `import`🔑 · `reveal`🔑 |
 | Approvals | `pending` · `approve [--remember]`🔑 · `deny` |
-| Agent-safe | `ls` · `run -- <cmd>` · `capture <handle> -- <cmd>` · `check <cmd>` · `untrust` |
+| Agent-safe | `ls` · `run -- <cmd>` · `capture <handle> -- <cmd>` · `check <cmd>` · `untrust` · `request <handle> [--for "<reason>"]` (asks you to add a missing secret; you answer with `keygent add`) |
 | Project | `manifest init` · `manifest add <handle> [--env NAME] [--file]` · `trust`🔑 |
 | Console | `ui` · `passkey add`🔑 · `passkey ls` · `passkey rm`🔑 |
 | Integration | `integrate claude [--project] [--remove]` · `integrate lean-ctx [--remove]` · `doctor` · `uninstall [--purge]` |

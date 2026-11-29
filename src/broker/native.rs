@@ -114,7 +114,8 @@ fn next(shared: &Shared, asked: &mut Vec<[u8; 16]>, refused: &[[u8; 32]]) -> Opt
         if x.state != GState::Pending || x.created.expired() || asked.contains(&x.id) {
             continue;
         }
-        if refused.contains(&x.key) {
+        // a request for a missing secret is answered by `keygent add`, not by a prompt
+        if refused.contains(&x.key) || x.wanted.is_some() {
             asked.push(x.id);
             continue;
         }

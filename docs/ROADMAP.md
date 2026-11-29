@@ -90,7 +90,8 @@ See SPEC §14.
 - [x] S2 Claude Code `PreToolUse` hook — `hook pre` + `integrate claude [--remove]`, contract re-verified on 2.1.332 by real runs (ADR 0001), co-installed Bash rewriters (lean-ctx) chained behind keygent (ADR 0002); other Phase 3 hooks remain
 - [x] S3 Native Touch ID approval on macOS — broker FIFO queue + `keygent __uv` helper (no crate, RSS budget), one prompt per 30 s, `channel: native` audit; covers custody first-use hosts now, command grants once bound ([ADR 0024](adr/0024-native-approval-macos.md), [spike 06](spikes/06-native-uv-macos.md))
 - [x] S3b Native approval on Linux desktops: fingerprint (`fprintd`) else the keygent passphrase in a `pinentry` dialog (broker-fetched text, session words, proof-verified); Windows Hello planned with the Windows layer ([ADR 0025](adr/0025-native-approval-linux-windows.md))
-- [ ] K1–K4 from the KV comparison ([spike 08](spikes/08-kv-comparison.md)): K1 `keygent request` (agent asks for a missing handle) · K2 `keygent mcp` (stdio MCP for any agent, incl. broker-side `http_request`) · K3 broker-side Postgres/Redis queries (size check first) · K4 `keygent mcp-wrap` (MCP servers under custody)
+- [x] K1 `keygent request` (agent asks for a missing handle; answered by `keygent add`, SPEC row 185)
+- [ ] K2–K4 from the KV comparison ([spike 08](spikes/08-kv-comparison.md)): K2 `keygent mcp` (stdio MCP for any agent, incl. broker-side `http_request`) · K3 broker-side Postgres/Redis queries (size check first) · K4 `keygent mcp-wrap` (MCP servers under custody)
 - [ ] S4 Web console: loopback random port, passkeys (Touch ID / Windows Hello), write-only value entry, gated reveal, approvals (ADR 0005 amendment)
 
 **Env sets** ([ADR 0019](adr/0019-env-sets.md))

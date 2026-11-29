@@ -290,6 +290,31 @@ pub(super) fn send_approval(
     Ok(())
 }
 
+/// `keygent request <handle> [--for "<reason>"]` (agent-safe, K1): ask the human to add a missing secret. No value
+/// ever passes through here; the human answers with `keygent add <handle>` in their own terminal.
+pub fn request(a: Args) -> Result<()> {
+    let [handle] = a.pos.as_slice() else {
+        return Err(Error::Usage(
+            "keygent request <handle> [--for \"<reason>\"]",
+        ));
+    };
+    vault::names::check_handle(handle)?;
+    let why = a.value("--for");
+    let d = platform::dirs()?;
+    let mut c = client::connect(&d, Class::Hook)?;
+    let p = msg::encode_request_handle(handle, why).map_err(|_| Error::TooLarge("1 MiB"))?;
+    let f = c.request(ty::REQUEST_HANDLE, &p)?;
+    if f.ty != ty::OK {
+        return Err(Error::BrokerUnverified);
+    }
+    let line = match msg::decode_u32(&f.payload, t::COUNT).map_err(|_| Error::BrokerUnverified)? {
+        0 => format!("keygent: asked the user to add {handle} — retry once 'keygent ls' lists it"),
+        _ => format!("keygent: {handle} already exists — use {{{{keygent:{handle}}}}}"),
+    };
+    let _ = writeln!(std::io::stderr(), "{line}");
+    Ok(())
+}
+
 pub fn deny(a: Args) -> Result<()> {
     let d = platform::dirs()?;
     let p = if a.has("--all") {
