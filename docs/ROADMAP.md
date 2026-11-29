@@ -53,7 +53,7 @@ Every phase ends with tests **on Linux, macOS and Windows**, the leak suite, and
 - [x] PostToolUse `hook post` + UserPromptSubmit `hook prompt`: shape-preserving redaction instead of per-tool golden schemas, generic detectors when sealed, fail-closed withholding, observers chained behind keygent; verified live on 2.1.332 ([ADR 0026](adr/0026-prompt-and-post-hooks.md))
 - [ ] `doctor` self-test of the installed hooks; mark a handle `exposed` when its value shows up in a prompt or output
 - [ ] Read deny for Claude Code transcripts/history; prompt-paste → exposed flow
-- [ ] Chain composer (`--chain`, `integrate chain`), unchained-observer detection — Bash PreToolUse chain done (S2); prompt/post observers chained (ADR 0026); next, per [spike 07](spikes/07-lean-ctx-patterns.md): chain read-matcher groups (`redirect`, `read-dedup`) behind the read-deny hook, cover `mcp__*` file/shell tools
+- [ ] Chain composer (`--chain`, `integrate chain`), unchained-observer detection — Bash PreToolUse chain done (S2); prompt/post observers chained (ADR 0026); read hook + deny rules with lean-ctx `redirect` chained and MCP tools covered (ADR 0027); next: `integrate --sandbox` (verify `keygent run` inside the sandbox)
 - [ ] Native approval prompts — macOS helper + FIFO queue done (S3, ADR 0024); Windows only if the Phase 0 per-request-text spike passed; desktop notification and the "approve in terminal or console" notice open
 - [ ] Policy modes incl. permissive-mode handling, denylist
 - [ ] `integrate claude`, `uninstall`, skill, `permissions.deny`, `doctor` + `--report`, `version`

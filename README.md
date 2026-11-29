@@ -356,12 +356,17 @@ keygent integrate claude --project    # (planned) this repo only (.claude/settin
 keygent doctor                        # (planned) verify hooks, version support, vault state
 ```
 
-**Built today:** three hooks.
+**Built today:** four hooks.
 
 - `PreToolUse` · Bash (below).
 - `UserPromptSubmit`: a prompt containing one of your secrets, or anything shaped like a provider key, is blocked
   before the model sees it. This works even while the vault is sealed, for key shapes. Start a prompt with `!!` to
   send it anyway.
+- `PreToolUse` · file and MCP tools: the agent can't read `.env` files, the vault, Claude Code's transcripts or SSH/AWS
+  keys. That includes reads through symlinks, `..`, project-wide Grep, and MCP tools. `integrate` also adds matching
+  `permissions.deny` rules, which Claude Code enforces itself in every mode and which `--remove` takes out again.
+  `.env.example` stays readable. Turn on Claude Code's sandbox to extend the same rules to Bash
+  ([ADR 0027](docs/adr/0027-read-protection.md)).
 - `PostToolUse`: every tool's output (Bash, Read, MCP, anything) is redacted before the model sees it, keeping the
   output's exact shape.
 

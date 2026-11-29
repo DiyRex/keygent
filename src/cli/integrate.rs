@@ -55,7 +55,35 @@ struct Event {
     chains: fn(Option<&str>) -> bool,
 }
 
-const EVENTS: [Event; 3] = [
+/// Tool names that only read files, across agents (exact-name groups made only of these chain behind `hook read`).
+const READ_NAMES: [&str; 13] = [
+    "read",
+    "readfile",
+    "read_file",
+    "view",
+    "grep",
+    "search",
+    "glob",
+    "listfiles",
+    "list_files",
+    "listdirectory",
+    "list_directory",
+    "notebookread",
+    "ls",
+];
+
+fn exact_names(m: &str) -> Option<Vec<&str>> {
+    m.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_- ,|".contains(&b))
+        .then(|| {
+            m.split(['|', ','])
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+}
+
+const EVENTS: [Event; 4] = [
     Event {
         name: "PreToolUse",
         sub: "pre",
@@ -66,6 +94,21 @@ const EVENTS: [Event; 3] = [
             m.is_some_and(|m| {
                 m.split('|')
                     .all(|alt| alt.trim().eq_ignore_ascii_case("bash"))
+            })
+        },
+    },
+    Event {
+        name: "PreToolUse",
+        sub: "read",
+        // completed in `entry` with the names of the groups chained behind it, plus every MCP tool
+        matcher: Some("Read|Grep|Glob|NotebookRead"),
+        on_failure: "continue",
+        chains: |m| {
+            m.and_then(exact_names).is_some_and(|ns| {
+                !ns.is_empty()
+                    && ns
+                        .iter()
+                        .all(|n| READ_NAMES.contains(&n.to_ascii_lowercase().as_str()))
             })
         },
     },
@@ -92,14 +135,22 @@ const EVENTS: [Event; 3] = [
     },
 ];
 
-fn is_ours(h: &Value) -> bool {
+/// One of keygent's own hook entries (any sub, or only `sub`).
+fn is_ours_sub(h: &Value, sub: Option<&str>) -> bool {
     let sub_ok = matches!(h.get("args"), Some(Value::Arr(a))
-        if a.first() == Some(&Value::str("hook"))
-            && a.get(1).is_some_and(|s| EVENTS.iter().any(|e| *s == Value::str(e.sub))));
+    if a.first() == Some(&Value::str("hook"))
+        && a.get(1).and_then(Value::as_str).is_some_and(|s| match sub {
+            Some(want) => s == want,
+            None => EVENTS.iter().any(|e| e.sub == s),
+        }));
     sub_ok
         && h.get("command")
             .and_then(Value::as_str)
             .is_some_and(|c| Path::new(c).file_name().is_some_and(|n| n == "keygent"))
+}
+
+fn is_ours(h: &Value) -> bool {
+    is_ours_sub(h, None)
 }
 
 /// A group keygent runs behind itself (ADR 0002): its matcher fits the event, and every hook is a plain command hook
@@ -133,8 +184,15 @@ fn chained(h: &Value) -> Vec<(usize, Value)> {
         .collect()
 }
 
-fn entry(ev: &Event, launcher: &str, chain: &[(usize, Value)], keep_empty: bool) -> Value {
+fn entry(
+    ev: &Event,
+    launcher: &str,
+    chain: &[(usize, Value)],
+    keep_empty: bool,
+    extra: &[Value],
+) -> Value {
     let mut args = vec![Value::str("hook"), Value::str(ev.sub)];
+    args.extend(extra.iter().cloned());
     if keep_empty {
         // the user's file had this event as an empty list: `--remove` puts the empty list back
         args.push(Value::str("--keep-empty"));
@@ -160,7 +218,32 @@ fn entry(ev: &Event, launcher: &str, chain: &[(usize, Value)], keep_empty: bool)
         ));
     }
     let mut group = Vec::new();
-    if let Some(m) = ev.matcher {
+    if ev.sub == "read" {
+        // a JavaScript regex (Claude Code's rule for anything beyond names and `|`): the file tools, the names the
+        // chained groups listed, and every MCP tool
+        let mut names: Vec<String> = ev
+            .matcher
+            .unwrap_or_default()
+            .split('|')
+            .map(str::to_owned)
+            .collect();
+        for (_, g) in chain {
+            for n in g
+                .get("matcher")
+                .and_then(Value::as_str)
+                .and_then(exact_names)
+                .unwrap_or_default()
+            {
+                if !names.iter().any(|x| x == n) {
+                    names.push(n.to_owned());
+                }
+            }
+        }
+        group.push((
+            "matcher".into(),
+            Value::Str(format!("^({})$|^mcp__", names.join("|"))),
+        ));
+    } else if let Some(m) = ev.matcher {
         group.push(("matcher".into(), Value::str(m)));
     }
     group.push((
@@ -178,8 +261,21 @@ fn entry(ev: &Event, launcher: &str, chain: &[(usize, Value)], keep_empty: bool)
 
 /// Could a group left in place also run for this event's payloads in parallel with keygent?
 fn overlaps(ev: &Event, g: &Value) -> bool {
-    match ev.name {
-        "PreToolUse" => g.get("matcher").and_then(Value::as_str).is_none_or(|m| {
+    let m = g.get("matcher").and_then(Value::as_str);
+    match ev.sub {
+        // match-all, a regex, a read tool's name, or an MCP tool
+        "read" => m.is_none_or(|m| match exact_names(m) {
+            None => true,
+            Some(ns) => {
+                ns.is_empty()
+                    || ns.iter().any(|n| {
+                        *n == "*"
+                            || n.starts_with("mcp__")
+                            || READ_NAMES.contains(&n.to_ascii_lowercase().as_str())
+                    })
+            }
+        }),
+        "pre" => m.is_none_or(|m| {
             m.is_empty()
                 || m == "*"
                 || m.split('|')
@@ -191,11 +287,22 @@ fn overlaps(ev: &Event, g: &Value) -> bool {
     }
 }
 
-/// One event's groups with keygent's entry removed and the groups it chained put back where they were; unless
-/// `remove`, every chainable group is then moved behind a single keygent entry, added last. Returns how many groups
-/// still run in parallel with keygent for this event.
-fn merge_event(hooks: &mut Value, ev: &Event, launcher: &str, remove: bool) -> Result<usize> {
-    let (groups, existed) = match hooks.get(ev.name) {
+/// One event's groups with keygent's entries removed and the groups they chained put back where they were; unless
+/// `remove`, every chainable group is then moved behind the first of keygent's entries for this event that can chain
+/// it (in `EVENTS` order), and the entries are added last. All indices are positions in the user's own list, so the
+/// round trip is exact even with two keygent entries on one event (`PreToolUse`: `pre` and `read`). Returns how many
+/// groups still run in parallel with keygent.
+fn merge_event(
+    hooks: &mut Value,
+    evs: &[(&Event, &[Value])],
+    launcher: &str,
+    remove: bool,
+) -> Result<usize> {
+    let Some((first, _)) = evs.first() else {
+        return Ok(0);
+    };
+    let name = first.name;
+    let (groups, existed) = match hooks.get(name) {
         Some(Value::Arr(a)) => (a.clone(), true),
         Some(_) => return Err(Error::BadSettings),
         None => (Vec::new(), false),
@@ -208,7 +315,7 @@ fn merge_event(hooks: &mut Value, ev: &Event, launcher: &str, remove: bool) -> R
         .filter_map(|mut g| {
             if let Some(Value::Arr(hs)) = g.get_mut("hooks") {
                 hs.retain(|h| {
-                    if is_ours(h) {
+                    if evs.iter().any(|(e, _)| is_ours_sub(h, Some(e.sub))) {
                         ours = true;
                         marked_empty |= matches!(h.get("args"), Some(Value::Arr(a)) if a.contains(&Value::str("--keep-empty")));
                         restore.extend(chained(h));
@@ -232,32 +339,161 @@ fn merge_event(hooks: &mut Value, ev: &Event, launcher: &str, remove: bool) -> R
     let keep_empty = marked_empty || (existed && !ours && groups.is_empty());
     let mut parallel: usize = 0;
     if !remove {
-        let mut chain = Vec::new();
+        let mut chains: Vec<Vec<(usize, Value)>> = evs.iter().map(|_| Vec::new()).collect();
         let mut kept = Vec::new();
         for (i, g) in groups.into_iter().enumerate() {
-            if chainable(ev, &g) {
-                chain.push((i, g));
-            } else {
-                if overlaps(ev, &g) {
-                    parallel = parallel.saturating_add(1);
+            match evs.iter().position(|(e, _)| chainable(e, &g)) {
+                Some(n) => {
+                    if let Some(c) = chains.get_mut(n) {
+                        c.push((i, g));
+                    }
                 }
-                kept.push(g);
+                None => {
+                    let beside = evs.iter().filter(|(e, _)| overlaps(e, &g)).count();
+                    parallel = parallel.saturating_add(beside);
+                    kept.push(g);
+                }
             }
         }
         groups = kept;
-        groups.push(entry(ev, launcher, &chain, keep_empty));
+        for ((ev, extra), chain) in evs.iter().zip(chains) {
+            groups.push(entry(ev, launcher, &chain, keep_empty, extra));
+        }
     }
     if let Value::Obj(m) = hooks {
         if groups.is_empty() && !keep_empty {
-            m.retain(|(k, _)| k != ev.name);
+            m.retain(|(k, _)| k != name);
         } else {
-            hooks.set(ev.name, Value::Arr(groups));
+            hooks.set(name, Value::Arr(groups));
         }
     }
     Ok(parallel)
 }
 
-/// Settings with keygent's three entries merged in (or removed). Returns the settings and how many other hooks still
+/// `permissions.deny` rules for files that hold secrets (ADR 0027). Verified on 2.1.332: `Read(…)` rules block the
+/// Read tool and filter matching files out of Grep results, in every permission mode; with Claude Code's sandbox on
+/// they also apply to Bash. Templates (`.env.example`) aren't listed, so they stay readable.
+fn deny_rules() -> Vec<String> {
+    let mut rules: Vec<String> = [
+        "**/.env",
+        "**/.env.local",
+        "**/.env.*.local",
+        "**/.env.development",
+        "**/.env.production",
+        "**/.env.staging",
+        "**/.env.test",
+        "~/.claude/projects/**",
+        "~/.claude/history.jsonl",
+        "~/.ssh/id_*",
+        "~/.aws/credentials",
+    ]
+    .iter()
+    .map(|p| format!("Read({p})"))
+    .collect();
+    // the vault, broker state and runtime dir (absolute: `//` + the path)
+    if let Ok(d) = platform::dirs() {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for p in [d.data, d.state, d.run] {
+            // one rule per tree: `state/` usually sits inside the data dir
+            if dirs.iter().any(|x| p.starts_with(x)) {
+                continue;
+            }
+            dirs.retain(|x| !x.starts_with(&p));
+            dirs.push(p);
+        }
+        for p in dirs {
+            if let Some(s) = p.to_str().and_then(|s| s.strip_prefix('/')) {
+                let r = format!("Read(//{s}/**)");
+                if !rules.contains(&r) {
+                    rules.push(r);
+                }
+            }
+        }
+    }
+    rules
+}
+
+/// keygent's `hook read` entry in `PreToolUse`, if installed.
+fn read_entry_args(root: &Value) -> Vec<Value> {
+    let Some(Value::Arr(groups)) = root.get("hooks").and_then(|h| h.get("PreToolUse")) else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .filter_map(|g| match g.get("hooks") {
+            Some(Value::Arr(hs)) => hs.iter().find(|h| is_ours_sub(h, Some("read"))),
+            _ => None,
+        })
+        .find_map(|h| match h.get("args") {
+            Some(Value::Arr(a)) => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Remove exactly the deny rules (and the containers) an earlier install recorded in its `hook read` args.
+fn undo_deny(root: &mut Value) -> Result<()> {
+    let args = read_entry_args(root);
+    let added: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w.first() == Some(&Value::str("--added-deny")))
+        .filter_map(|w| w.get(1).and_then(Value::as_str))
+        .collect();
+    let created_deny = args.contains(&Value::str("--created-deny"));
+    let created_permissions = args.contains(&Value::str("--created-permissions"));
+    if added.is_empty() && !created_deny {
+        return Ok(());
+    }
+    let Some(perms) = root.get_mut("permissions") else {
+        return Ok(());
+    };
+    if let Some(Value::Arr(deny)) = perms.get_mut("deny") {
+        deny.retain(|r| r.as_str().is_none_or(|r| !added.contains(&r)));
+    }
+    if created_deny
+        && matches!(perms.get("deny"), Some(Value::Arr(d)) if d.is_empty())
+        && let Value::Obj(m) = perms
+    {
+        m.retain(|(k, _)| k != "deny");
+    }
+    if created_permissions
+        && matches!(root.get("permissions"), Some(Value::Obj(m)) if m.is_empty())
+        && let Value::Obj(m) = root
+    {
+        m.retain(|(k, _)| k != "permissions");
+    }
+    Ok(())
+}
+
+/// Add the rules not already present; returns the record for `hook read`'s args (`--added-deny <rule>`…).
+fn add_deny(root: &mut Value, rules: &[String]) -> Result<Vec<Value>> {
+    let mut record = Vec::new();
+    if root.get("permissions").is_none() {
+        root.set("permissions", Value::Obj(Vec::new()));
+        record.push(Value::str("--created-permissions"));
+    }
+    let perms = root.get_mut("permissions").ok_or(Error::BadSettings)?;
+    if !matches!(perms, Value::Obj(_)) {
+        return Err(Error::BadSettings);
+    }
+    if perms.get("deny").is_none() {
+        perms.set("deny", Value::Arr(Vec::new()));
+        record.push(Value::str("--created-deny"));
+    }
+    let Some(Value::Arr(deny)) = perms.get_mut("deny") else {
+        return Err(Error::BadSettings);
+    };
+    for r in rules {
+        if !deny.iter().any(|x| x.as_str() == Some(r)) {
+            deny.push(Value::str(r));
+            record.push(Value::str("--added-deny"));
+            record.push(Value::str(r));
+        }
+    }
+    Ok(record)
+}
+
+/// Settings with keygent's entries merged in (or removed). Returns the settings and how many other hooks still
 /// run in parallel with keygent on those events (they could see raw prompts or output, or win a rewrite).
 fn merged(mut root: Value, launcher: &str, remove: bool) -> Result<(Value, usize)> {
     if !matches!(root, Value::Obj(_)) {
@@ -266,13 +502,40 @@ fn merged(mut root: Value, launcher: &str, remove: bool) -> Result<(Value, usize
     if root.get("hooks").is_none() {
         root.set("hooks", Value::Obj(Vec::new()));
     }
-    let hooks = root.get_mut("hooks").ok_or(Error::BadSettings)?;
-    if !matches!(hooks, Value::Obj(_)) {
+    if !matches!(root.get("hooks"), Some(Value::Obj(_))) {
         return Err(Error::BadSettings);
     }
+    // the deny rules an earlier install added come out first (exactly those), then go back in unless removing
+    undo_deny(&mut root)?;
+    let extra = if remove {
+        Vec::new()
+    } else {
+        add_deny(&mut root, &deny_rules())?
+    };
+    let hooks = root.get_mut("hooks").ok_or(Error::BadSettings)?;
     let mut parallel: usize = 0;
+    let mut names: Vec<&str> = Vec::new();
     for ev in &EVENTS {
-        parallel = parallel.saturating_add(merge_event(hooks, ev, launcher, remove)?);
+        if !names.contains(&ev.name) {
+            names.push(ev.name);
+        }
+    }
+    for name in names {
+        let evs: Vec<(&Event, &[Value])> = EVENTS
+            .iter()
+            .filter(|e| e.name == name)
+            .map(|e| {
+                (
+                    e,
+                    if e.sub == "read" {
+                        extra.as_slice()
+                    } else {
+                        &[][..]
+                    },
+                )
+            })
+            .collect();
+        parallel = parallel.saturating_add(merge_event(hooks, &evs, launcher, remove)?);
     }
     // an empty `hooks` object is dropped (same meaning to Claude Code), so `--remove` restores the original file
     if matches!(root.get("hooks"), Some(Value::Obj(m)) if m.is_empty())
@@ -377,8 +640,11 @@ mod tests {
                 && !s.contains(r#""if":"#),
             "{s}"
         );
+        // the user's own rule stays first; keygent's rules are appended (and recorded for an exact `--remove`)
         assert!(
-            s.ends_with(r#""permissions":{"deny":["Read(./.env)"]}}"#),
+            s.contains(r#""permissions":{"deny":["Read(./.env)","Read(**/.env)","#)
+                && s.contains(r#""args":["hook","read","--added-deny","Read(**/.env)""#)
+                && s.contains(r#""matcher":"^(Read|Grep|Glob|NotebookRead)$|^mcp__""#),
             "{s}"
         );
         assert_eq!(
@@ -400,8 +666,8 @@ mod tests {
         .unwrap();
         let (once, parallel) = merged(user.clone(), K, false).unwrap();
         assert_eq!(
-            parallel, 2,
-            "the `if` group and the `.*` group stay parallel"
+            parallel, 3,
+            "the `if` group and the `.*` group stay parallel (`.*` beside both the Bash and the read entry)"
         );
         assert_eq!(
             once.get("hooks").unwrap().get("PostToolUse").map(|_| ()),
@@ -410,15 +676,22 @@ mod tests {
         );
         let pre = once.get("hooks").unwrap().get("PreToolUse").unwrap();
         let Value::Arr(gs) = pre else { panic!() };
+        // the `if` group, the `.*` group, keygent's Bash entry (lean-ctx chained) and keygent's read entry (the
+        // exact-name `Read` group chained)
         assert_eq!(gs.len(), 4);
-        let ours = gs[3].get("hooks").unwrap();
-        let Value::Arr(hs) = ours else { panic!() };
-        let s = hs[0].compact();
+        let all: Vec<String> = gs.iter().map(Value::compact).collect();
         assert!(
-            s.contains(
+            all[2].contains(
                 r#""args":["hook","pre","--chain","{\"at\":1,\"group\":{\"matcher\":\"Bash|bash\""#
-            ) && s.contains(r#""timeout":70"#),
-            "{s}"
+            ) && all[2].contains(r#""timeout":70"#),
+            "{}",
+            all[2]
+        );
+        assert!(
+            all[3].contains(r#""args":["hook","read","#)
+                && all[3].contains(r#""--chain","{\"at\":0,\"group\":{\"matcher\":\"Read\""#),
+            "{}",
+            all[3]
         );
         let (twice, _) = merged(once.clone(), K, false).unwrap();
         assert_eq!(
@@ -438,6 +711,8 @@ mod tests {
     fn lean_ctx_observers_are_chained_on_every_keygent_event() {
         let user = json::parse(
             br#"{"hooks":{
+              "PreToolUse":[{"matcher":"Bash|bash","hooks":[{"type":"command","command":"lean-ctx hook rewrite"}]},
+                            {"matcher":"Read|read|ReadFile|read_file|View|view|Grep|grep|Search|search|ListFiles|list_files|ListDirectory|list_directory|Glob|glob","hooks":[{"type":"command","command":"lean-ctx hook redirect"}]}],
               "PostToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"lean-ctx hook observe"}]},
                              {"matcher":"Read","hooks":[{"type":"command","command":"lean-ctx hook read-dedup"}]},
                              {"matcher":"^mcp__","hooks":[{"type":"command","command":"other"}]}],
@@ -472,6 +747,19 @@ mod tests {
                 && s.contains(r#""onFailure":"block""#)
                 && s.contains(r#""timeout":130"#),
             "{s}"
+        );
+        // lean-ctx's rewrite goes behind `hook pre`, its redirect behind `hook read`, whose matcher covers its names
+        let pre = only("PreToolUse");
+        assert_eq!(pre.len(), 2, "keygent's two entries, nothing parallel");
+        assert!(
+            pre[0].compact().contains("hook rewrite")
+                && pre[0].compact().contains(r#""args":["hook","pre","#)
+        );
+        let read = pre[1].compact();
+        assert!(
+            read.contains("hook redirect")
+                && read.contains(r#""matcher":"^(Read|Grep|Glob|NotebookRead|read|ReadFile|read_file|View|view|grep|Search|search|ListFiles|list_files|ListDirectory|list_directory|glob)$|^mcp__""#),
+            "{read}"
         );
         assert_eq!(
             h.get("Stop"),
