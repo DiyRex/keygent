@@ -35,6 +35,8 @@ pub enum PolicyMsg {
     CustodyMultiline(String),
     /// `db_query` on a handle the human hasn't enabled for queries (K3, ADR 0031).
     DbOff(String),
+    /// A run asked for from inside an agent's OS sandbox that no human approved yet (ADR 0032).
+    SandboxApproval,
 }
 
 /// Every failure keygent itself reports. Variants hold only non-secret data (handles, env names, limits, codes).
@@ -96,6 +98,8 @@ pub enum Error {
     Exit(u8),
     /// I/O or OS failure. The code is an `std::io::ErrorKind`-derived number, never a path or value.
     Io(i32),
+    /// The agent's OS sandbox blocks the broker socket or runtime dir (ADR 0032).
+    SandboxBlocked,
     /// Internal invariant failure (crypto/RNG). The code identifies the site.
     Internal(u16),
     /// `integrate claude`: the existing settings file isn't valid JSON (it is left untouched).
@@ -118,6 +122,7 @@ impl Error {
             Error::TooLarge(_)
             | Error::Internal(_)
             | Error::BrokerUnverified
+            | Error::SandboxBlocked
             | Error::VersionMismatch
             | Error::RateLimited
             | Error::AuditUnwritable
@@ -196,6 +201,7 @@ impl fmt::Display for Error {
                 PolicyMsg::NoRemember => f.write_str("keygent: --remember isn't available for this run (it runs code keygent can't fully show)"),
                 PolicyMsg::NotTrusted => f.write_str("keygent: .keygent.toml changed — ask the user to run 'keygent trust'"),
                 PolicyMsg::CustodyMultiline(h) => write!(f, "keygent: {} has control bytes — ask the user to set '--custody off'", short(h)),
+                PolicyMsg::SandboxApproval => f.write_str("keygent: a sandboxed command needs approval — ask the user to run 'keygent approve'"),
                 PolicyMsg::DbOff(h) => write!(f, "keygent: queries on {} are off — ask the user: keygent edit {} --db read", short_n(h, 24), short_n(h, 24)),
             },
             Error::Remote(_, m) => f.write_str(m),
@@ -214,6 +220,7 @@ impl fmt::Display for Error {
             }
             Error::Exit(_) => Ok(()),
             Error::Io(code) => write!(f, "keygent: file error {code} — run 'keygent doctor'"),
+            Error::SandboxBlocked => f.write_str("keygent: the agent's sandbox blocks keygent — ask the user to run 'keygent integrate claude'"),
             Error::Internal(code) => write!(f, "keygent: internal error {code} — run 'keygent doctor'"),
         }
     }
@@ -304,6 +311,8 @@ mod tests {
             Error::Policy(PolicyMsg::NotTrusted),
             Error::Policy(PolicyMsg::CustodyMultiline(long.clone())),
             Error::Policy(PolicyMsg::DbOff(long.clone())),
+            Error::Policy(PolicyMsg::SandboxApproval),
+            Error::SandboxBlocked,
             Error::NoManifest,
             Error::BadManifest(0),
             Error::BadManifest(usize::MAX),

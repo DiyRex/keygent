@@ -398,6 +398,13 @@ The full Phase 3 set (the rows not listed as built above are planned):
 
 It also installs a tiny skill so the agent knows how to use handles. That costs about 25 words of context until it is used. It does not use MCP by default, so no per-turn token overhead.
 
+### 6a. Claude Code's sandbox
+
+keygent works with Claude Code's sandbox (`/sandbox`). On macOS, `keygent integrate claude` lets sandboxed commands
+reach the broker socket. Because keygent starts commands itself, outside the sandbox, a command that comes from
+inside the sandbox always needs your approval, even for secrets under custody or covered by a rule
+([ADR 0032](docs/adr/0032-agent-sandbox.md)).
+
 ### 6b. Other agents (MCP)
 
 Any agent that speaks MCP (Cursor, Codex, Gemini CLI, Claude Code without hooks) can use keygent through its stdio
