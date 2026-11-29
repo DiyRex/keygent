@@ -362,11 +362,39 @@ fn grant_create(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
     }
 }
 
+/// True when the peer runs inside an OS sandbox the broker isn't in (ADR 0032). An unknown peer counts as sandboxed.
+fn peer_sandboxed(s: &UnixStream) -> bool {
+    ipc::peer_cred(s).map_or(true, |(_, pid)| ipc::sandboxed(pid))
+}
+
+/// ADR 0032: the broker spawns children outside any agent sandbox, so a run asked for from inside one would escape
+/// it. Unless a human approved the grant, it goes back to the queue (native prompt, `keygent approve`); returns
+/// whether it did. **T1/T2:** the sandbox is observed by the broker from the peer PID, never claimed by the client.
+fn requeue_for_sandbox(shared: &Shared, st: &mut super::State, id: &[u8]) -> bool {
+    let Some(g) = st.grants.iter_mut().find(|g| {
+        crypto::ct_eq(&g.id, id) && g.state == GState::Approved && !g.human && g.host.is_none()
+    }) else {
+        return false;
+    };
+    g.state = GState::Pending;
+    g.created = super::clock::Deadline::after(grant::QUEUE_LIFE);
+    let id = g.id;
+    if let Some(g) = st.grants.iter().find(|g| g.id == id) {
+        let _ = st.audit(&shared.dirs, &st.grant_record(g, "grant", "sandboxed"));
+    }
+    true
+}
+
 /// Blocks until the grant is decided or ages out of the queue (SPEC §4.1 "Approval wait").
 fn await_grant(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
     let Ok((id, _)) = msg::decode_grant(payload, false) else {
         return bad_request(s);
     };
+    if peer_sandboxed(s)
+        && with_state(shared, |st| requeue_for_sandbox(shared, st, &id)) == Some(true)
+    {
+        shared.decided.notify_all();
+    }
     let outcome: Result<(), Error> = {
         let Some(mut g) = shared.lock_state() else {
             return;
@@ -539,6 +567,7 @@ pub(super) fn approve_pending(
     st.audit(&shared.dirs, &rec)?;
     let g = st.grants.get_mut(pos).ok_or(Error::Internal(144))?;
     g.state = GState::Approved;
+    g.human = true;
     // the approved grant waits for its run for at most another queue lifetime
     g.created = super::clock::Deadline::after(grant::QUEUE_LIFE);
     Ok(())
@@ -795,6 +824,7 @@ fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8], stdin: boo
     let Some(slot) = shared.limits.runs.take(run::MAX_RUNS) else {
         return send_error(&mut s, &Error::RateLimited);
     };
+    let sandboxed = peer_sandboxed(&s);
     let job = with_state(shared, |st| {
         let pos = st
             .grants
@@ -808,6 +838,12 @@ fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8], stdin: boo
         if g.state != GState::Approved {
             return Err(Error::Policy(PolicyMsg::Denied(first_handle(g))));
         }
+        // a client that skipped `AwaitGrant`: same rule, and the grant waits for a human (ADR 0032)
+        if sandboxed && !g.human {
+            requeue_for_sandbox(shared, st, &id);
+            return Err(Error::Policy(PolicyMsg::SandboxApproval));
+        }
+        let g = st.grants.get(pos).ok_or(Error::Internal(144))?;
         // policy may have changed since approval (a handle denied or removed): re-check at use
         for h in &g.handles {
             match st.vault.index.get(h) {

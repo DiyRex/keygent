@@ -390,10 +390,12 @@ fn deny_rules() -> Vec<String> {
     .iter()
     .map(|p| format!("Read({p})"))
     .collect();
-    // the vault, broker state and runtime dir (absolute: `//` + the path)
+    // the vault and broker state (absolute: `//` + the path). Not the runtime dir: it holds only the socket and
+    // `broker.lock` (PID, start time, exe path), and Claude Code applies Read denies to sandboxed commands too, which
+    // would stop `keygent run` from reaching the broker (ADR 0032)
     if let Ok(d) = platform::dirs() {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for p in [d.data, d.state, d.run] {
+        for p in [d.data, d.state] {
             // one rule per tree: `state/` usually sits inside the data dir
             if dirs.iter().any(|x| p.starts_with(x)) {
                 continue;
@@ -493,6 +495,95 @@ fn add_deny(root: &mut Value, rules: &[String]) -> Result<Vec<Value>> {
     Ok(record)
 }
 
+/// The broker socket sandboxed commands may connect to (macOS `sandbox.network.allowUnixSockets`, ADR 0032). Linux
+/// has no per-path setting (only `allowAllUnixSockets`), so nothing is added there.
+fn sandbox_sockets() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(d) = platform::dirs()
+        && let Some(s) = crate::broker::endpoint::socket_path(&d.run).to_str()
+    {
+        return vec![s.to_owned()];
+    }
+    Vec::new()
+}
+
+/// Remove exactly the socket entries (and containers) an earlier install recorded.
+fn undo_sockets(root: &mut Value) {
+    let args = read_entry_args(root);
+    let added: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w.first() == Some(&Value::str("--added-socket")))
+        .filter_map(|w| w.get(1).and_then(Value::as_str))
+        .collect();
+    let has = |f: &str| args.contains(&Value::str(f));
+    let Some(sandbox) = root.get_mut("sandbox") else {
+        return;
+    };
+    if let Some(net) = sandbox.get_mut("network") {
+        if let Some(Value::Arr(socks)) = net.get_mut("allowUnixSockets") {
+            socks.retain(|r| r.as_str().is_none_or(|r| !added.contains(&r)));
+        }
+        if has("--created-sockets")
+            && matches!(net.get("allowUnixSockets"), Some(Value::Arr(a)) if a.is_empty())
+            && let Value::Obj(m) = net
+        {
+            m.retain(|(k, _)| k != "allowUnixSockets");
+        }
+    }
+    if has("--created-network")
+        && matches!(sandbox.get("network"), Some(Value::Obj(m)) if m.is_empty())
+        && let Value::Obj(m) = sandbox
+    {
+        m.retain(|(k, _)| k != "network");
+    }
+    if has("--created-sandbox")
+        && matches!(root.get("sandbox"), Some(Value::Obj(m)) if m.is_empty())
+        && let Value::Obj(m) = root
+    {
+        m.retain(|(k, _)| k != "sandbox");
+    }
+}
+
+/// Let sandboxed commands reach the broker socket; returns the record (`--added-socket <path>`…). This only opens
+/// the socket: runs asked for from inside the sandbox still need a human approval (ADR 0032).
+fn add_sockets(root: &mut Value, socks: &[String]) -> Result<Vec<Value>> {
+    let mut record = Vec::new();
+    if socks.is_empty() {
+        return Ok(record);
+    }
+    if root.get("sandbox").is_none() {
+        root.set("sandbox", Value::Obj(Vec::new()));
+        record.push(Value::str("--created-sandbox"));
+    }
+    let sandbox = root.get_mut("sandbox").ok_or(Error::BadSettings)?;
+    if !matches!(sandbox, Value::Obj(_)) {
+        return Err(Error::BadSettings);
+    }
+    if sandbox.get("network").is_none() {
+        sandbox.set("network", Value::Obj(Vec::new()));
+        record.push(Value::str("--created-network"));
+    }
+    let net = sandbox.get_mut("network").ok_or(Error::BadSettings)?;
+    if !matches!(net, Value::Obj(_)) {
+        return Err(Error::BadSettings);
+    }
+    if net.get("allowUnixSockets").is_none() {
+        net.set("allowUnixSockets", Value::Arr(Vec::new()));
+        record.push(Value::str("--created-sockets"));
+    }
+    let Some(Value::Arr(list)) = net.get_mut("allowUnixSockets") else {
+        return Err(Error::BadSettings);
+    };
+    for s in socks {
+        if !list.iter().any(|x| x.as_str() == Some(s)) {
+            list.push(Value::str(s));
+            record.push(Value::str("--added-socket"));
+            record.push(Value::str(s));
+        }
+    }
+    Ok(record)
+}
+
 /// Settings with keygent's entries merged in (or removed). Returns the settings and how many other hooks still
 /// run in parallel with keygent on those events (they could see raw prompts or output, or win a rewrite).
 fn merged(mut root: Value, launcher: &str, remove: bool) -> Result<(Value, usize)> {
@@ -507,10 +598,13 @@ fn merged(mut root: Value, launcher: &str, remove: bool) -> Result<(Value, usize
     }
     // the deny rules an earlier install added come out first (exactly those), then go back in unless removing
     undo_deny(&mut root)?;
+    undo_sockets(&mut root);
     let extra = if remove {
         Vec::new()
     } else {
-        add_deny(&mut root, &deny_rules())?
+        let mut r = add_deny(&mut root, &deny_rules())?;
+        r.extend(add_sockets(&mut root, &sandbox_sockets())?);
+        r
     };
     let hooks = root.get_mut("hooks").ok_or(Error::BadSettings)?;
     let mut parallel: usize = 0;

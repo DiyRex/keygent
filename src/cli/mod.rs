@@ -182,8 +182,13 @@ fn run(argv: &[String]) -> Result<()> {
             while let Some(flag) = it.next() {
                 // recorded for `integrate --remove` (exact undo); no effect at run time
                 match flag.as_str() {
-                    "--keep-empty" | "--created-deny" | "--created-permissions" => continue,
-                    "--added-deny" => {
+                    "--keep-empty"
+                    | "--created-deny"
+                    | "--created-permissions"
+                    | "--created-sandbox"
+                    | "--created-network"
+                    | "--created-sockets" => continue,
+                    "--added-deny" | "--added-socket" => {
                         let _ = it.next();
                         continue;
                     }

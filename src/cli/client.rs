@@ -36,12 +36,22 @@ fn verify_peer(s: &UnixStream, run: &Path) -> Result<()> {
     if uid != ipc::uid() {
         return Err(Error::BrokerUnverified);
     }
-    let (info, held) = endpoint::read_lock(run).map_err(|_| Error::BrokerUnverified)?;
+    let (info, held) = endpoint::read_lock(run).map_err(|e| match e {
+        Error::Io(c) if c == ipc::EPERM => Error::SandboxBlocked,
+        _ => Error::BrokerUnverified,
+    })?;
     if !held || info.pid != pid {
         return Err(Error::BrokerUnverified);
     }
-    if ipc::process_start(pid).map_err(|_| Error::BrokerUnverified)? != info.start {
-        return Err(Error::BrokerUnverified);
+    match ipc::process_start(pid) {
+        Ok(start) if start == info.start => {}
+        // macOS: an agent sandbox (Claude Code's Seatbelt profile) denies process info about other processes, so
+        // neither the start time nor the executable can be read (ADR 0032). What remains: same uid, and the peer's
+        // PID is the one recorded in a lock that is held right now, so the peer is the live broker unless a
+        // same-user process forged both (T2, not a boundary: ADR 0003). The broker still decides everything.
+        #[cfg(target_os = "macos")]
+        Err(Error::Io(code)) if code == ipc::EPERM => return Ok(()),
+        _ => return Err(Error::BrokerUnverified),
     }
     let peer_exe = match ipc::process_exe(pid) {
         Ok(p) => p,
@@ -49,6 +59,10 @@ fn verify_peer(s: &UnixStream, run: &Path) -> Result<()> {
         // PID and start-time checks above still hold; a squatter can only exist while no real broker runs.
         #[cfg(target_os = "linux")]
         Err(Error::Io(code)) if code == ipc::EACCES => return Ok(()),
+        // macOS: an agent sandbox (Claude Code's Seatbelt profile) denies `proc_pidpath` on other processes
+        // (ADR 0032). Same reasoning as above: the held lock, PID and start time already tie the peer to the broker.
+        #[cfg(target_os = "macos")]
+        Err(Error::Io(code)) if code == ipc::EPERM => return Ok(()),
         Err(_) => return Err(Error::BrokerUnverified),
     };
     if peer_exe != info.exe {
@@ -103,6 +117,7 @@ pub fn err_from(f: &Frame) -> Error {
 pub fn connect(dirs: &Dirs, class: Class) -> Result<Conn> {
     match ipc::check_private_dir(&dirs.run) {
         Ok(()) => {}
+        Err(Error::Io(c)) if c == ipc::EPERM => return Err(Error::SandboxBlocked),
         Err(Error::Io(_)) => return Err(Error::Sealed),
         Err(e) => return Err(e),
     }
@@ -117,6 +132,8 @@ pub fn connect(dirs: &Dirs, class: Class) -> Result<Conn> {
         {
             return Err(Error::Sealed);
         }
+        // the agent's sandbox doesn't let this process reach the socket (ADR 0032)
+        Err(e) if e.raw_os_error() == Some(ipc::EPERM) => return Err(Error::SandboxBlocked),
         Err(e) => return Err(e.into()),
     };
     s.set_read_timeout(Some(TIMEOUT))?;

@@ -103,6 +103,8 @@ All items below are tagged **`known-gap`** in the leak suite: the test asserts t
    - **Device pepper** on Linux/Windows is readable by any same-user process, so it protects only against off-box copies.
    - `Redact` inherently confirms a candidate value. The defense is the 80-bit strength floor plus rate limits.
    - Old `backup` files stay decryptable with the old factors after `passwd`/`rekey`.
+   - **Agent sandbox (ADR 0032):** the broker spawns outside it, so runs from a sandboxed peer need a human approval; `http_request`/`db_query`
+     still reach approved hosts regardless of the sandbox's network list. Linux detection (namespaces) is not yet checked live.
    - **`db_query` on a handle with `--db read`** reads whatever the database role can read, and read-only mode doesn't block every
      side-effect function (`pg_terminate_backend`, advisory locks, `dblink` if installed). For Redis the 77-command allowlist is keygent's
      only control and plain `redis://` sends `AUTH` in the clear. A role with read-only grants (Redis: ACL user with `+@read`) is the strong

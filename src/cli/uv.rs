@@ -54,10 +54,15 @@ pub fn helper() -> Result<()> {
 fn decide(text: &str, id: &str, key: &str, words: &str, closed: &Arc<AtomicBool>) -> u8 {
     let cancelled = || closed.load(Ordering::SeqCst);
     #[cfg(feature = "test-profile")]
-    if let Some(root) = std::env::var_os("KEYGENT_TEST_ROOT").map(std::path::PathBuf::from)
-        && root.join("test-uv").exists()
-    {
-        return byte(scripted(&root, text, &cancelled));
+    if let Some(root) = std::env::var_os("KEYGENT_TEST_ROOT").map(std::path::PathBuf::from) {
+        if root.join("test-uv").exists() {
+            return byte(scripted(&root, text, &cancelled));
+        }
+        // macOS test builds never raise the real system dialog: no script means no decision. (Falling through put a
+        // real Touch ID prompt on the developer's screen for a test broker that was gone seconds later.) Linux tests
+        // drive the real path with stub `fprintd-verify`/`pinentry` binaries (`tests/dialog.rs`).
+        #[cfg(target_os = "macos")]
+        return b'u';
     }
     #[cfg(target_os = "linux")]
     {

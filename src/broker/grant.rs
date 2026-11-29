@@ -83,6 +83,7 @@ pub fn host_request(handle: &str, host: &str) -> Result<Grant> {
         created: Deadline::after(QUEUE_LIFE),
         state: State::Pending,
         rendered,
+        human: false,
     })
 }
 
@@ -131,6 +132,7 @@ pub fn handle_request(handle: &str, why: Option<&str>) -> Result<Grant> {
         created: Deadline::after(QUEUE_LIFE),
         state: State::Pending,
         rendered,
+        human: false,
     })
 }
 
@@ -201,6 +203,9 @@ pub struct Grant {
     pub created: Deadline,
     pub state: State,
     pub rendered: String,
+    /// A human approved this grant (terminal, native prompt, console), as opposed to an allow rule, custody or a
+    /// remembered approval. A run requested from inside an OS sandbox needs this (ADR 0032).
+    pub human: bool,
 }
 
 /// What a client asked for.
@@ -605,6 +610,7 @@ pub fn build(
             State::Approved
         },
         rendered,
+        human: false,
     })
 }
 
@@ -813,6 +819,7 @@ fn allow_grant(
             State::Pending
         },
         rendered,
+        human: false,
     }))
 }
 

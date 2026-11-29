@@ -15,6 +15,8 @@ use std::process::{Child, Command, Stdio};
 /// `EACCES`, for callers that must tell "permission denied" apart without naming libc.
 #[cfg(target_os = "linux")]
 pub const EACCES: i32 = libc::EACCES;
+/// `EPERM`: what a sandbox (Seatbelt, seccomp) answers for an operation it blocks.
+pub const EPERM: i32 = libc::EPERM;
 
 /// Max `sun_path` length we accept (macOS 104 incl. NUL, Linux 108).
 pub const MAX_SOCK_PATH: usize = 100;
@@ -132,6 +134,10 @@ pub fn process_start(pid: i32) -> Result<u64> {
         let n = unsafe {
             libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
         };
+        if n <= 0 {
+            // EPERM inside an agent sandbox (ADR 0032): callers tell it apart
+            return Err(std::io::Error::last_os_error().into());
+        }
         if n != size {
             return Err(Error::Internal(94));
         }
@@ -139,6 +145,43 @@ pub fn process_start(pid: i32) -> Result<u64> {
             .pbi_start_tvsec
             .saturating_mul(1_000_000)
             .saturating_add(info.pbi_start_tvusec))
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// libsystem_sandbox (part of libSystem): with a null operation and `SANDBOX_FILTER_NONE` (0), returns 1 when
+    /// `pid` runs under a sandbox profile (Seatbelt), 0 when not.
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
+}
+
+/// True when `pid` runs inside an OS sandbox the broker is not in (ADR 0032): macOS Seatbelt (`sandbox_check`), or on
+/// Linux a mount, user, network or PID namespace other than the broker's (bubblewrap, containers). Unknown (the
+/// process is gone, `/proc` unreadable) counts as sandboxed: callers use this to ask for more, never less.
+pub fn sandboxed(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: plain FFI call with a null operation; no pointers are dereferenced on our side.
+        let r = unsafe { sandbox_check(pid, std::ptr::null(), 0) };
+        r != 0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ["mnt", "user", "net", "pid"].iter().any(|ns| {
+            let theirs = std::fs::read_link(format!("/proc/{pid}/ns/{ns}"));
+            let ours = std::fs::read_link(format!("/proc/self/ns/{ns}"));
+            !matches!((theirs, ours), (Ok(a), Ok(b)) if a == b)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        false
     }
 }
 

@@ -75,6 +75,8 @@ Handles and env names inside messages are cut to 48 characters so every line sta
 | 64 | `BadRequest` | `keygent: can't parse this command — check its quotes and placeholders` |
 | 64 | `BadRequest` | `keygent: --remember isn't available for this run (it runs code keygent can't fully show)` |
 | 79 | — | `keygent: broker could not be verified — run 'keygent doctor'` |
+| 79 | `SandboxBlocked` | `keygent: the agent's sandbox blocks keygent — ask the user to run 'keygent integrate claude'` | user re-runs integrate (ADR 0032) |
+| 77 | `PolicyDenied` | `keygent: a sandboxed command needs approval — ask the user to run 'keygent approve'` | user approves (ADR 0032) |
 | 79 | — | `keygent: too many or too large secrets to redact safely — remove some or split vaults` |
 | 79 | `Audit` (12) | `keygent: audit log tampered at record <n> — run 'keygent doctor'` |
 | 79 | `Audit` (12) | `keygent: audit log truncated or its anchor doesn't match — run 'keygent doctor'` |
