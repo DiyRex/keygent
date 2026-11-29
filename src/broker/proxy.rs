@@ -72,6 +72,11 @@ pub struct Proxy {
 }
 
 impl Proxy {
+    /// The loopback port (the broker's own `HttpRequest` client connects here).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The base URL the child gets as `KEYGENT_PROXY_URL`.
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/{}", self.port, self.token)

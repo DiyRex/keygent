@@ -9,6 +9,7 @@
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::print_stderr,
+    clippy::arithmetic_side_effects,
     reason = "tests: a panic is the failure report"
 )]
 
@@ -507,4 +508,120 @@ fn unbound_command_runs_are_never_prompted_natively() {
     approve(&root);
     let (code, out, err) = s.finish();
     assert_eq!((code, out.as_str()), (0, "‹keygent:svc/key›\n"), "{err}");
+}
+
+// ---------------------------------------------------------------- broker-side HTTP (K2b, ADR 0029)
+
+/// One MCP `tools/call` to `keygent mcp` (initialize first), returning the JSON-RPC response line.
+fn mcp_calls(root: &Root, cwd: &Path, calls: &[(&str, &str)]) -> Vec<String> {
+    use std::io::Write;
+    let mut c = common::cmd(root, &["mcp"]);
+    c.current_dir(cwd).stderr(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
+    out.read_line(&mut line).unwrap();
+    let mut replies = Vec::new();
+    for (i, (name, args)) in calls.iter().enumerate() {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#,
+            i + 1
+        )
+        .unwrap();
+        let mut r = String::new();
+        out.read_line(&mut r).unwrap();
+        replies.push(r);
+    }
+    drop(stdin);
+    let _ = child.wait();
+    replies
+}
+
+#[test]
+fn broker_side_http_request_uses_the_value_only_for_approved_hosts() {
+    if !["openssl", "python3"].iter().all(|t| have(t)) {
+        eprintln!("skip: needs openssl and python3");
+        return;
+    }
+    let side = Root::new();
+    certs(&side.0);
+    let (server, port, seen) = api(&side.0);
+    let _server = Killed(server);
+    let (root, c, proj) = host_setup(&side, port);
+    let call = r#"{"url":"https://api.example.test/v2/account","headers":{"Authorization":"Bearer {{keygent:do/token}}"}}"#;
+    // 1. a host nobody approved: refused, nothing sent, the human is asked
+    let r = mcp_calls(&root, &proj, &[("http_request", call)]);
+    assert!(
+        r[0].contains("403") && r[0].contains("not approved for that host"),
+        "{}",
+        r[0]
+    );
+    assert!(!seen.exists() || std::fs::read_to_string(&seen).unwrap().is_empty());
+    let (_, pending, _) = run(&root, &["pending"], &[]);
+    assert!(
+        pending.contains("allow do/token → https://api.example.test"),
+        "{pending}"
+    );
+    approve(&root);
+    // 2. approved: the API got the real value; the agent got the response with it redacted
+    let r = mcp_calls(&root, &proj, &[("http_request", call)]);
+    assert!(
+        r[0].contains("200 OK") && r[0].contains("auth=Bearer ‹keygent:do/token›"),
+        "{}",
+        r[0]
+    );
+    // the result says what happened (live, without this the model read the redacted echo as "nothing was sent")
+    assert!(
+        r[0].contains("[keygent: sent to api.example.test with the real value of do/token"),
+        "{}",
+        r[0]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("/v2/account Bearer {c}\n")
+    );
+    assert!(!r[0].contains(&c));
+    // 3. what the broker refuses before any network: secrets in the URL or body, non-https, header injection
+    let r = mcp_calls(
+        &root,
+        &proj,
+        &[
+            (
+                "http_request",
+                r#"{"url":"https://api.example.test/?k={{keygent:do/token}}","headers":{"A":"{{keygent:do/token}}"}}"#,
+            ),
+            (
+                "http_request",
+                r#"{"url":"https://api.example.test/","headers":{"A":"{{keygent:do/token}}"},"body":"{{keygent:do/token}}"}"#,
+            ),
+            (
+                "http_request",
+                r#"{"url":"http://api.example.test/","headers":{"A":"{{keygent:do/token}}"}}"#,
+            ),
+            (
+                "http_request",
+                r#"{"url":"https://api.example.test/","headers":{"Host":"evil.example.net","A":"{{keygent:do/token}}"}}"#,
+            ),
+        ],
+    );
+    for x in &r {
+        assert!(
+            x.contains(r#""isError":true"#) && x.contains("http_request:"),
+            "{x}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap().lines().count(),
+        1,
+        "nothing else reached the API"
+    );
+    let audit = std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("\"event\":\"egress\"") && audit.contains("\"decision\":\"forwarded\""),
+        "{audit}"
+    );
+    assert_no_plaintext(&root, &c);
 }

@@ -25,7 +25,8 @@ const MAX_LINE: u64 = 1024 * 1024;
 const INSTRUCTIONS: &str = "keygent keeps secret values out of your context. Call list_handles to see which secrets \
 exist (names and descriptions, never values). To use one, call run with a shell command that names it as \
 {{keygent:<handle>}} (or $ENV_NAME from list_handles): the value is injected into that command only, and its output \
-comes back redacted. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
+comes back redacted. For an HTTPS API, http_request is better still: put {{keygent:<handle>}} in a header and no \
+program ever holds the secret. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
 value is only added to requests to hosts the user approved), so a token-like value in run output is the stand-in, not \
 a leak. If the secret you need isn't listed, call request_handle so the user can add it.";
 
@@ -102,6 +103,68 @@ fn tools() -> Value {
                 ),
             ),
             tool(
+                "http_request",
+                "Make an HTTPS API call with a secret, without any program holding it: put {{keygent:<handle>}} in a \
+                 header (e.g. Authorization: Bearer {{keygent:stripe/test}}). keygent adds the value only for hosts \
+                 the user approved for that secret (a new host is asked for once) and returns the response with \
+                 secrets redacted. Secrets in the URL or body are refused.",
+                obj(vec![
+                    ("type", Value::str("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            (
+                                "method",
+                                obj(vec![
+                                    ("type", Value::str("string")),
+                                    (
+                                        "description",
+                                        Value::str(
+                                            "GET (default), POST, PUT, PATCH, DELETE or HEAD",
+                                        ),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "url",
+                                obj(vec![
+                                    ("type", Value::str("string")),
+                                    ("description", Value::str("https:// URL")),
+                                ]),
+                            ),
+                            (
+                                "headers",
+                                obj(vec![
+                                    ("type", Value::str("object")),
+                                    (
+                                        "additionalProperties",
+                                        obj(vec![("type", Value::str("string"))]),
+                                    ),
+                                    (
+                                        "description",
+                                        Value::str(
+                                            "Header name → value; secrets as {{keygent:<handle>}}",
+                                        ),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "body",
+                                obj(vec![
+                                    ("type", Value::str("string")),
+                                    ("description", Value::str("Request body (no secrets)")),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "required",
+                        Value::Arr(vec![Value::str("url"), Value::str("headers")]),
+                    ),
+                    ("additionalProperties", Value::Bool(false)),
+                ]),
+            ),
+            tool(
                 "request_handle",
                 "Ask the user to add a secret that isn't listed yet. They add the value themselves; it never passes \
                  through you.",
@@ -141,6 +204,7 @@ fn call_tool(name: &str, args: Option<&Value>) -> Result<Value, (i64, String)> {
     let allowed: &[&str] = match name {
         "list_handles" => &[],
         "run" => &["command", "cwd", "max_runtime_minutes"],
+        "http_request" => &["method", "url", "headers", "body"],
         "request_handle" => &["handle", "reason"],
         _ => return bad(&format!("Unknown tool: {name}")),
     };
@@ -183,6 +247,16 @@ fn call_tool(name: &str, args: Option<&Value>) -> Result<Value, (i64, String)> {
             };
             run_tool(&d, command, &cwd, minutes)
         }
+        "http_request" => {
+            // the broker validates everything (URL, headers, where secrets may go); here only the shape
+            if !matches!(arg(args, "url"), Some(Value::Str(_)))
+                || !matches!(arg(args, "headers"), Some(Value::Obj(_)))
+            {
+                return bad("http_request needs a string 'url' and an object 'headers'");
+            }
+            let req = args.map(Value::compact).unwrap_or_default();
+            http_request(&d, &req)
+        }
         "request_handle" => {
             let Some(h) = arg(args, "handle").and_then(Value::as_str) else {
                 return bad("request_handle needs a string 'handle'");
@@ -201,6 +275,20 @@ fn call_tool(name: &str, args: Option<&Value>) -> Result<Value, (i64, String)> {
         Err(Error::Exit(code)) => text_result(format!("exit {code}"), true),
         Err(e) => text_result(e.to_string(), true),
     })
+}
+
+fn http_request(d: &platform::Dirs, req: &str) -> crate::error::Result<String> {
+    use crate::proto::frame::ty;
+    use crate::proto::msg::{self, Class};
+    let mut c = super::client::connect(d, Class::Run)?;
+    c.no_read_timeout()?;
+    let p = msg::encode_data(req.as_bytes(), None).map_err(|_| Error::TooLarge("1 MiB"))?;
+    let f = c.request(ty::HTTP_REQUEST, &p)?;
+    if f.ty != ty::OK {
+        return Err(Error::BrokerUnverified);
+    }
+    let (out, _) = msg::decode_data(&f.payload, false).map_err(|_| Error::BrokerUnverified)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn run_tool(
