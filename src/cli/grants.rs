@@ -447,10 +447,12 @@ pub fn request(a: Args) -> Result<()> {
     Ok(())
 }
 
-/// `keygent query <handle> '<SQL>'` (K3, ADR 0031): one read-only query, made by the broker with the handle's URL.
+/// `keygent query <handle> '<SQL or Redis command>'` (K3, ADR 0031): one read-only query, made by the broker with the handle's URL.
 pub fn query(a: Args) -> Result<()> {
     let [handle, sql] = a.pos.as_slice() else {
-        return Err(Error::Usage("keygent query <handle> '<SELECT …>'"));
+        return Err(Error::Usage(
+            "keygent query <handle> '<SELECT …>' | '<GET key>'",
+        ));
     };
     let (out, is_err) = db_query(&platform::dirs()?, handle, sql)?;
     let _ = std::io::stdout().write_all(out.as_bytes());

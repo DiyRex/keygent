@@ -1,4 +1,4 @@
-# ADR 0031 — Broker-side database queries (`db_query`), Postgres first
+# ADR 0031 — Broker-side database queries (`db_query`): Postgres and Redis
 
 - **Status:** accepted
 - **Date:** 2026-11-29
@@ -6,7 +6,9 @@
   - PostgreSQL 16.15 (Homebrew), started by `tests/db.rs` with SCRAM-SHA-256 and TLS from a test CA;
   - PostgreSQL 15 (Debian bookworm, `task linux:db`) with the same test;
   - PostgreSQL 18.7 (`postgres:18-alpine`), live over loopback;
-  - the RFC 7677 SCRAM-SHA-256 example exchange (unit test).
+  - the RFC 7677 SCRAM-SHA-256 example exchange (unit test);
+  - Redis 7.0 (Debian, `tests/db.rs` via `task linux:db`) with TLS from a test CA, plus `redis:7-alpine` (7.4.11) and
+    `redis:8.10-alpine` live, logging in as an ACL user (`AUTH user pass`).
 
 ## Context
 
@@ -52,25 +54,44 @@ as it does for HTTPS calls (ADR 0029), so no process but the broker ever holds t
     `‹keygent:<h>›`.
 - **Audit:** `{"event":"db_query","handles":[h],"decision":"ok"|"error","host":"host:port","dur_ms":…}`. The query
   text is never logged or audited. If the audit append fails, the result is withheld (fail closed).
-- **Redis** (K3b) is next: the same frame and opt-in, with a read-command allowlist instead of a transaction mode.
+- **Redis** (K3b): same frame, opt-in, redaction and audit. The client is picked by the URL scheme. It is a minimal
+  RESP2 client in `broker/redis.rs`.
+  - **URLs:**
+    - `redis://[user][:password]@host[:port][/db]` is plain TCP, as written. Private networks and compose service
+      names commonly use it, so it is not refused; it is a documented risk.
+    - `rediss://…[?sslrootcert=<file>]` is verified TLS, sharing `pg::tls` and `pg::dial`.
+  - **Auth:** `AUTH [user] password`, then `SELECT <db>`. Redis has no challenge-response, so over plain `redis://`
+    across a network the password is visible there. Prefer `rediss://`.
+  - **Commands:** one command, from a fixed **allowlist** of 77 read commands: the `@read` keyspace commands without
+    blocking, scripting or pub/sub, plus `PING`, `ECHO`, `TIME`, `INFO`, `DBSIZE`. The query is split like a shell
+    line (`"…"` with escapes, `'…'`).
+    - **Never sent:** writes, `CONFIG`, `ACL`, `CLIENT`, `DEBUG`, `MODULE`, `EVAL`/`FCALL`, `MULTI`, `SORT` (it can
+      `STORE`), `SUBSCRIBE` and blocking pops.
+    - **Defence in depth:** Redis has no read-only session mode, so an ACL user with `+@read` is the strong guarantee.
+      Live, such a user got `NOPERM` for `INFO` even though keygent allows it.
+  - **Replies:** rendered like `redis-cli`: `(nil)`, `(integer) n`, numbered array items. Values are escaped onto one
+    line. The output is capped at 500 array items (`(more not returned)`), with nesting ≤ 8 and a 16 MiB bulk limit.
+    RESP3 isn't negotiated.
 
 ## Security
 
 - **T1** (careless or prompt-injected agent): the agent never sees the URL or password. Writes are refused by the
   server, and secrets inside rows are redacted.
-- **T2** (hostile agent as the same OS user): the agent chooses only the statement. It can't choose the server, the
+- **T2** (hostile agent as the same OS user): the agent chooses only the statement (or Redis command). It can't choose the server, the
   user, the TLS mode or the transaction mode, all of which come from the human's URL. What it can still do:
   - read anything the database role can read (that is the opt-in);
   - call side-effect functions that read-only mode does not block, such as `pg_terminate_backend`, advisory locks,
     or `dblink` if installed. These depend on the role's privileges.
 
-  **A role with read-only grants is the strong guarantee**, and `edit --db read` says so.
+  **A role with read-only grants (Redis: an ACL user with `+@read`) is the strong guarantee**, and `edit --db read`
+  says so. For Redis, the allowlist is the only keygent-side control, since there is no server-side read-only mode.
 - A row value that *transforms* a stored secret (`reverse(v)`, `encode(v,'base64')`) gets through the redactor only
   as far as its encodings cover (base64 and hex are covered). This is the same residual as for `run` output (THREATS).
 
 ## Consequences
 
-- +33,232 B release (aarch64-darwin: 1,587,600 → 1,620,832 B), including `pbkdf2` and the protocol code.
-- `tests/db.rs` needs a Postgres install and a non-root user. Elsewhere it skips with a note; `task linux:db` runs it
-  in Docker as a normal user.
+- +33,232 B release for Postgres (aarch64-darwin: 1,587,600 → 1,620,832 B), including `pbkdf2` and the protocol code.
+  Redis adds 32 B on aarch64-darwin (1,620,864 B). Mach-O sizes are page-quantized, so it fit in slack.
+- `tests/db.rs` needs a Postgres install and a non-root user, and `redis-server`. Elsewhere it skips with a note;
+  `task linux:db` runs both in Docker as a normal user.
 - Write queries still go through `run` (`psql`), with a human approval each time.

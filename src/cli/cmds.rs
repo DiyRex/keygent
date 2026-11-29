@@ -787,7 +787,7 @@ pub fn edit(a: Args) -> Result<()> {
         if q {
             diff.push(
                 "  db read: agents may run read-only queries with this connection URL; results are redacted \
-                 (ADR 0031). A read-only database role is the strongest guarantee"
+                 (ADR 0031). A read-only database role (Redis: +@read ACL user) is the strongest guarantee"
                     .into(),
             );
         }

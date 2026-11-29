@@ -26,7 +26,7 @@ const INSTRUCTIONS: &str = "keygent keeps secret values out of your context. Cal
 exist (names and descriptions, never values). To use one, call run with a shell command that names it as \
 {{keygent:<handle>}} (or $ENV_NAME from list_handles): the value is injected into that command only, and its output \
 comes back redacted. For an HTTPS API, http_request is better still: put {{keygent:<handle>}} in a header and no \
-program ever holds the secret. For a Postgres database listed with db:read, db_query runs read-only SQL the same way. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
+program ever holds the secret. For a Postgres or Redis database listed with db:read, db_query runs read-only queries the same way. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
 value is only added to requests to hosts the user approved), so a token-like value in run output is the stand-in, not \
 a leak. If the secret you need isn't listed, call request_handle so the user can add it.";
 
@@ -166,14 +166,23 @@ fn tools() -> Value {
             ),
             tool(
                 "db_query",
-                "Run one read-only SQL query (SELECT, WITH, EXPLAIN, SHOW, TABLE or VALUES) against a Postgres \
-                 database whose connection URL is the secret: keygent connects itself, so neither you nor any \
-                 program sees the credentials. Rows come back tab-separated with secrets redacted (max 500). Only \
-                 handles listed with db:read can be used.",
+                "Run one read-only query against a database whose connection URL is the secret: SQL (SELECT, WITH, \
+                 EXPLAIN, SHOW, TABLE or VALUES) for Postgres, or one read command (GET, HGETALL, SCAN, LRANGE…) \
+                 for Redis. keygent connects itself, so neither you nor any program sees the credentials. Results \
+                 come back with secrets redacted (max 500 rows or items). Only handles listed with db:read can be \
+                 used.",
                 schema(
                     vec![
-                        ("handle", "string", "The handle holding the postgres:// URL"),
-                        ("query", "string", "One read-only SQL statement"),
+                        (
+                            "handle",
+                            "string",
+                            "The handle holding the postgres:// or redis:// URL",
+                        ),
+                        (
+                            "query",
+                            "string",
+                            "One read-only SQL statement, or one Redis read command",
+                        ),
                     ],
                     &["handle", "query"],
                 ),

@@ -104,7 +104,8 @@ All items below are tagged **`known-gap`** in the leak suite: the test asserts t
    - `Redact` inherently confirms a candidate value. The defense is the 80-bit strength floor plus rate limits.
    - Old `backup` files stay decryptable with the old factors after `passwd`/`rekey`.
    - **`db_query` on a handle with `--db read`** reads whatever the database role can read, and read-only mode doesn't block every
-     side-effect function (`pg_terminate_backend`, advisory locks, `dblink` if installed). A role with read-only grants is the strong
+     side-effect function (`pg_terminate_backend`, advisory locks, `dblink` if installed). For Redis the 77-command allowlist is keygent's
+     only control and plain `redis://` sends `AUTH` in the clear. A role with read-only grants (Redis: ACL user with `+@read`) is the strong
      guarantee ([ADR 0031](adr/0031-broker-side-db-queries.md)).
 1. **(T2, was misfiled as T3 before v6) A child's env is readable by same-user processes while it runs:** `/proc/<pid>/environ`, `KERN_PROCARGS2`, PEB via
    `ReadProcessMemory`. Fix: Phase 6 egress proxy. Observed 2026-11-16 ([spike 04](spikes/04-platform-unix.md) §2): readable on Linux and macOS for third-party binaries.

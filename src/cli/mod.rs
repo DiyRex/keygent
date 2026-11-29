@@ -42,7 +42,7 @@ Run:      run [--max-runtime 30m] -- '<command with {{keygent:<handle>}}>' · ru
           capture <handle> -- '<command>'   (stores the command's stdout as a new secret)
 Approve:  pending · approve [<id>] [--remember] · deny [<id> | --all]
           request <handle> [--for \"<reason>\"]   (agent: ask the user to add a missing secret)
-          query <handle> '<SELECT …>'   (agent: read-only database query; the handle needs --db read)
+          query <handle> '<SELECT …>' | '<GET key>'   (agent: read-only Postgres/Redis query; needs --db read)
 Rules:    rule add <handle> [--home scratch] -- <program> [args… | * | ** --flag --value-flag=]
           rule ls <handle> · rule rm <handle> <n>
 Project:  trust · untrust   (.keygent.toml: version = 1, then [secrets] entries)
@@ -235,7 +235,7 @@ fn run(argv: &[String]) -> Result<()> {
         "query" => grants::query(Args::parse(
             &rest,
             &[],
-            "keygent query <handle> '<SELECT …>'",
+            "keygent query <handle> '<SELECT …>' | '<GET key>'",
         )?),
         #[cfg(unix)]
         "request" => grants::request(Args::parse(

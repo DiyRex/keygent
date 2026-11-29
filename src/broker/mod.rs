@@ -19,6 +19,7 @@ pub mod log;
 mod native;
 mod pg;
 pub mod proxy;
+mod redis;
 pub mod run;
 mod server;
 

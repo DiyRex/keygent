@@ -50,7 +50,7 @@ pub struct Target {
 
 const NOT_URL: &str = "db_query: the secret isn't a postgres:// URL";
 
-fn pct(s: &str) -> Result<Vec<u8>, &'static str> {
+pub(super) fn pct(s: &str) -> Result<Vec<u8>, &'static str> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0usize;
@@ -71,7 +71,7 @@ fn pct(s: &str) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-fn pct_str(s: &str) -> Result<String, &'static str> {
+pub(super) fn pct_str(s: &str) -> Result<String, &'static str> {
     String::from_utf8(pct(s)?).map_err(|_| "db_query: the URL isn't UTF-8")
 }
 
@@ -199,14 +199,15 @@ pub fn read_statement(sql: &str) -> bool {
     READ_WORDS.contains(&word.as_str())
 }
 
-type Res<T> = Result<T, String>;
+pub(super) type Res<T> = Result<T, String>;
 
-fn lost(_: std::io::Error) -> String {
+pub(super) fn lost(_: std::io::Error) -> String {
     "ERROR connection: lost or timed out".to_owned()
 }
 
-fn roots(t: &Target) -> Res<rustls::RootCertStore> {
-    let Some(path) = &t.rootcert else {
+/// Trust anchors: the URL's `sslrootcert=<file>` (PEM), else the OS bundle.
+fn roots(rootcert: Option<&str>) -> Res<rustls::RootCertStore> {
+    let Some(path) = rootcert else {
         return super::proxy::system_roots().map_err(|_| {
             "ERROR tls: no system CA bundle (set sslrootcert=<file> in the URL)".to_owned()
         });
@@ -235,21 +236,49 @@ fn roots(t: &Target) -> Res<rustls::RootCertStore> {
     Ok(store)
 }
 
-fn connect(t: &Target) -> Res<Box<dyn Upstream>> {
-    let addrs = (t.host.as_str(), t.port)
+/// TCP to `host:port` (any address: the human chose the URL), with I/O timeouts. Shared with `broker::redis`.
+pub(super) fn dial(host: &str, port: u16) -> Res<TcpStream> {
+    let addrs = (host, port)
         .to_socket_addrs()
-        .map_err(|_| format!("ERROR connect: can't resolve {}", t.host))?;
+        .map_err(|_| format!("ERROR connect: can't resolve {host}"))?;
     let tcp = addrs
         .into_iter()
         .find_map(|a| TcpStream::connect_timeout(&a, CONNECT_TIMEOUT).ok())
-        .ok_or_else(|| format!("ERROR connect: {}:{} unreachable", t.host, t.port))?;
+        .ok_or_else(|| format!("ERROR connect: {host}:{port} unreachable"))?;
     tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(lost)?;
     tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(lost)?;
     let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
+/// TLS over `tcp`, certificate verified for `host`; the handshake completes here so a certificate problem is
+/// reported as one. Shared with `broker::redis`.
+pub(super) fn tls(tcp: TcpStream, host: &str, rootcert: Option<&str>) -> Res<Box<dyn Upstream>> {
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "ERROR tls: config".to_owned())?
+    .with_root_certificates(roots(rootcert)?)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+        .map_err(|_| "ERROR tls: bad host name".to_owned())?;
+    let conn = rustls::ClientConnection::new(Arc::new(cfg), name)
+        .map_err(|_| "ERROR tls: config".to_owned())?;
+    let mut s = rustls::StreamOwned::new(conn, tcp);
+    while s.conn.is_handshaking() {
+        s.conn
+            .complete_io(&mut s.sock)
+            .map_err(|e| format!("ERROR tls: {e}"))?;
+    }
+    Ok(Box::new(s))
+}
+
+fn connect(t: &Target) -> Res<Box<dyn Upstream>> {
+    let mut tcp = dial(&t.host, t.port)?;
     if !t.tls {
         return Ok(Box::new(tcp));
     }
-    let mut tcp = tcp;
     // SSLRequest; exactly one byte answers it, so nothing sent in the clear can be mistaken for TLS data
     tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])
         .map_err(lost)?;
@@ -261,25 +290,7 @@ fn connect(t: &Target) -> Res<Box<dyn Upstream>> {
                 .to_owned(),
         );
     }
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| "ERROR tls: config".to_owned())?
-    .with_root_certificates(roots(t)?)
-    .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(t.host.clone())
-        .map_err(|_| "ERROR tls: bad host name".to_owned())?;
-    let conn = rustls::ClientConnection::new(Arc::new(cfg), name)
-        .map_err(|_| "ERROR tls: config".to_owned())?;
-    let mut s = rustls::StreamOwned::new(conn, tcp);
-    // finish the handshake here so a certificate problem is reported as one
-    while s.conn.is_handshaking() {
-        s.conn
-            .complete_io(&mut s.sock)
-            .map_err(|e| format!("ERROR tls: {e}"))?;
-    }
-    Ok(Box::new(s))
+    tls(tcp, &t.host, t.rootcert.as_deref())
 }
 
 fn put(out: &mut Vec<u8>, ty: Option<u8>, body: &[u8]) -> Res<()> {
