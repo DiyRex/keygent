@@ -171,7 +171,9 @@ fn handle(shared: &Arc<Shared>, mut s: UnixStream) {
         ty::RUN_STDIN => run_grant(shared, s, &req.payload, true),
         ty::STATUS if msg::expect_empty(&req.payload).is_ok() => status(shared, &mut s),
         ty::LIST if msg::expect_empty(&req.payload).is_ok() => list(shared, &mut s),
-        ty::REDACT => redact(shared, &mut s, &req.payload),
+        ty::REDACT => redact(shared, &mut s, &req.payload, false),
+        ty::REDACT_EXPOSE => redact(shared, &mut s, &req.payload, true),
+        ty::MARK_EXPOSED => mark_exposed_req(shared, &mut s, &req.payload),
         ty::SEAL if msg::expect_empty(&req.payload).is_ok() => {
             let _ = frame::write(&mut s, ty::OK, &[]);
             drop(s);
@@ -234,7 +236,7 @@ fn list(shared: &Shared, s: &mut UnixStream) {
 
 /// `Redact` is budgeted at 64 MiB/s (SPEC §4.1, `Limits::redact`). A `Redact` hit inherently confirms a candidate
 /// value; the 80-bit strength floor is the defense, the rate limit only bounds guessing throughput (THREATS known gap).
-fn redact(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
+fn redact(shared: &Shared, s: &mut UnixStream, payload: &[u8], expose: bool) {
     let Ok((data, _)) = msg::decode_data(payload, false) else {
         send_err(
             s,
@@ -255,12 +257,66 @@ fn redact(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
     let Some(redactor) = with_state(shared, |st| st.redactor.clone()) else {
         return;
     };
-    let (out, hits) = redactor.redact_all(&data);
+    let (out, hits, handles) = redactor.redact_all_handles(&data);
+    // SPEC §6.4: a vault value in a prompt or a tool's raw output is exposed (Claude Code may keep that text)
+    if expose && !handles.is_empty() {
+        let _ = with_state(shared, |st| mark_exposed(shared, st, &handles, "hook"));
+    }
     match msg::encode_data(&out, Some(u32::try_from(hits).unwrap_or(u32::MAX))) {
         Ok(p) => {
             let _ = frame::write(s, ty::REDACTED, &p);
         }
         Err(_) => send_err(s, code::TOO_LARGE, "keygent: input too large (limit 1 MiB)"),
+    }
+}
+
+/// Mark `handles` exposed (SPEC §6.4): only those not already marked, one audited vault write. Exposure is only ever
+/// added here; `keygent rotate` clears it.
+fn mark_exposed(
+    shared: &Shared,
+    st: &mut super::State,
+    handles: &[String],
+    channel: &'static str,
+) -> Result<(), Error> {
+    let new: Vec<String> = handles
+        .iter()
+        .filter(|h| st.vault.index.get(h).is_some_and(|r| !r.exposed))
+        .cloned()
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut rec = crate::vault::audit::Record::new("exposed");
+    rec.handles = new.clone();
+    rec.channel = Some(channel);
+    shared.write_vault(st, &rec, |v| {
+        for h in &new {
+            if let Some(r) = v.index.get_mut(h) {
+                r.exposed = true;
+            }
+        }
+        Ok(crate::vault::Prev::Keep)
+    })
+}
+
+/// `MarkExposed{HANDLE}`: agent-safe, since it can only add exposure.
+fn mark_exposed_req(shared: &Shared, s: &mut UnixStream, payload: &[u8]) {
+    // same shape as `RequestHandle` without a reason
+    let Ok((h, None)) = msg::decode_request_handle(payload) else {
+        return bad_request(s);
+    };
+    let r = with_state(shared, |st| {
+        if st.vault.index.get(&h).is_none() {
+            return Err(Error::NotFound(h.clone()));
+        }
+        mark_exposed(shared, st, std::slice::from_ref(&h), "cli")
+    });
+    match r {
+        Some(Ok(())) => {
+            let _ = frame::write(s, ty::OK, &[]);
+        }
+        Some(Err(e)) => send_error(s, &e),
+        None => {}
     }
 }
 
@@ -933,13 +989,31 @@ fn run_grant(shared: &Arc<Shared>, mut s: UnixStream, payload: &[u8], stdin: boo
                 egress: Vec::new(),
             },
         };
+        // SPEC §6.4: a run using an exposed handle tells the human to rotate it (once per handle)
+        let exposed: Vec<String> = st
+            .grants
+            .get(pos)
+            .map(|g| {
+                g.handles
+                    .iter()
+                    .filter(|h| st.vault.index.get(h).is_some_and(|r| r.exposed))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(g) = st.grants.get_mut(pos) {
             g.state = GState::Consumed;
         }
-        Ok(job)
+        Ok((job, exposed))
     });
     match job {
-        Some(Ok(job)) => {
+        Some(Ok((job, exposed))) => {
+            for h in exposed {
+                let line = crate::error::exposed_notice(&h);
+                if let Ok(p) = msg::encode_data(line.as_bytes(), None) {
+                    let _ = frame::write(&mut s, ty::STDERR, &p);
+                }
+            }
             run::execute(shared, s, job);
             drop(slot);
         }

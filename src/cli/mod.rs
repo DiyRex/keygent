@@ -46,7 +46,7 @@ Approve:  pending · approve [<id>] [--remember] · deny [<id> | --all]
 Rules:    rule add <handle> [--home scratch] -- <program> [args… | * | ** --flag --value-flag=]
           rule ls <handle> · rule rm <handle> <n>
 Project:  trust · untrust   (.keygent.toml: version = 1, then [secrets] entries)
-Audit:    audit [--since 1h] [--verify]
+Audit:    audit [--since 1h] [--verify] · exposed [--mark <handle>]
 Vault:    init [--own-passphrase] · passwd [--own-passphrase] · rekey · recover [--own-passphrase]
           verify · backup <file> · restore <file> [--new-machine] [--own-passphrase] · status
 Secrets:  add <handle> [--env NAME] [--description TEXT] [--no-custody] [--multiline | --from-file PATH [--delete]]
@@ -313,6 +313,12 @@ fn run(argv: &[String]) -> Result<()> {
         "rename" => cmds::rename(Args::parse(&rest, &[], "keygent rename <old> <new>")?),
         #[cfg(unix)]
         "ls" => session::ls(Args::parse(&rest, &[], "keygent ls")?),
+        #[cfg(unix)]
+        "exposed" => session::exposed(Args::parse(
+            &rest,
+            &[("--mark", true)],
+            "keygent exposed [--mark <handle>]",
+        )?),
         "reveal" => cmds::reveal(Args::parse(
             &rest,
             &[("--copy", false)],

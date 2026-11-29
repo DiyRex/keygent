@@ -61,6 +61,11 @@ pub mod ty {
     /// `DbQuery{DATA: JSON {handle, query}}` (K3): one read-only query with a handle's database URL, made by the broker.
     /// Reply `OK` + `DATA` (the redacted result) + `HITS` (1 when the result is a database error, else 0).
     pub const DB_QUERY: u8 = 62;
+    /// `RedactExpose{DATA}` (hooks, SPEC §6.4): `Redact`, and every handle whose vault value matched is marked
+    /// `exposed` (it reached a prompt or a tool's raw output). Reply as `Redact`. Can only add exposure.
+    pub const REDACT_EXPOSE: u8 = 63;
+    /// `MarkExposed{HANDLE}` (`keygent exposed --mark`, agent-safe): only adds exposure. Reply `OK`.
+    pub const MARK_EXPOSED: u8 = 64;
 }
 
 #[derive(Debug, PartialEq, Eq)]

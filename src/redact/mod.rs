@@ -250,6 +250,7 @@ impl Redactor {
             r: self,
             pending: Zeroizing::new(Vec::new()),
             hits: 0,
+            vault_hits: Vec::new(),
             swallow: false,
         }
     }
@@ -262,6 +263,29 @@ impl Redactor {
         s.finish(&mut out);
         (out, s.hits)
     }
+
+    /// Like `redact_all`, plus the handles whose vault values matched (each once; detector hits name no handle).
+    pub fn redact_all_handles(&self, data: &[u8]) -> (Vec<u8>, u64, Vec<String>) {
+        let mut s = self.stream();
+        let mut out = Vec::with_capacity(data.len());
+        s.push(data, &mut out);
+        s.finish(&mut out);
+        let names = s
+            .vault_hits
+            .iter()
+            .filter_map(|&i| self.handles.get(usize::try_from(i).ok()?).cloned())
+            .collect();
+        (out, s.hits, names)
+    }
+}
+
+/// Record a vault hit's handle id once (detector hits have none).
+fn note(hits: &mut Vec<u32>, h: Option<u32>) {
+    if let Some(h) = h
+        && !hits.contains(&h)
+    {
+        hits.push(h);
+    }
 }
 
 /// Per-stream state (one for stdout, one for stderr).
@@ -269,6 +293,8 @@ pub struct Stream<'r> {
     r: &'r Redactor,
     pending: Zeroizing<Vec<u8>>,
     pub hits: u64,
+    /// Handle ids whose vault values matched (deduplicated), for exposure marking (SPEC §6.4).
+    vault_hits: Vec<u32>,
     /// A detector token hit the `MAX_DETECT` hold cap and was redacted at the buffer end: its continuation in the
     /// next chunks is swallowed too, until a non-token byte (fail closed, not "redact 64 KiB then leak the rest").
     swallow: bool,
@@ -336,6 +362,7 @@ impl Stream<'_> {
                     out.extend_from_slice(buf.get(run..i).unwrap_or_default());
                     self.r.push_token(h, out);
                     self.hits = self.hits.saturating_add(1);
+                    note(&mut self.vault_hits, h);
                     i = i.saturating_add(l);
                     run = i;
                     if h.is_none() && !eof && l >= MAX_DETECT && i == buf.len() {
@@ -352,6 +379,7 @@ impl Stream<'_> {
                         out.extend_from_slice(buf.get(run..i).unwrap_or_default());
                         self.r.push_token(hh, out);
                         self.hits = self.hits.saturating_add(1);
+                        note(&mut self.vault_hits, hh);
                         i = i.saturating_add(l);
                         run = i;
                     } else if vault
@@ -363,6 +391,7 @@ impl Stream<'_> {
                         out.extend_from_slice(buf.get(run..i).unwrap_or_default());
                         self.r.push_token(h, out);
                         self.hits = self.hits.saturating_add(1);
+                        note(&mut self.vault_hits, h);
                         i = buf.len();
                         run = i;
                     } else {

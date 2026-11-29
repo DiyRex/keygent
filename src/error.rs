@@ -251,11 +251,28 @@ impl From<std::io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The line a run prints for an exposed handle (SPEC §6.4, ERRORS.md): one line, ≤ 120 chars, names the next action.
+pub fn exposed_notice(handle: &str) -> String {
+    let h = short_n(handle, 24);
+    format!("keygent: {h} was exposed — rotate it, then run 'keygent rotate {h}'\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Golden: every message starts with `keygent:` and fits in 120 chars (ERRORS.md).
+    #[test]
+    fn exposed_notice_is_one_short_line() {
+        let n = exposed_notice(&"x".repeat(200));
+        assert!(
+            n.ends_with('\n')
+                && n.trim_end().chars().count() <= 120
+                && !n.trim_end().contains('\n'),
+            "{n}"
+        );
+    }
+
     #[test]
     fn messages_are_single_short_lines() {
         let long = "a".repeat(255);

@@ -92,7 +92,8 @@ impl Scanner {
             for _ in 0..2 {
                 match client::connect(d, Class::Hook) {
                     Ok(mut c) => {
-                        let r = c.request(ty::REDACT, &payload).and_then(|f| {
+                        // hits on vault values also mark those handles exposed (SPEC §6.4)
+                        let r = c.request(ty::REDACT_EXPOSE, &payload).and_then(|f| {
                             msg::decode_data(&f.payload, true).map_err(|_| Error::BrokerUnverified)
                         });
                         if let Ok((out, hits)) = r {

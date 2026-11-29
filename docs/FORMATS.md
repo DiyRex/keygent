@@ -149,7 +149,8 @@ post-redaction shapes follow ADR 0001. Golden files live in `tests/golden/hooks/
 ADR 0004 (TLV frames). TLV tag registry: `tests/golden/protocol/tags.md` (created in Phase 2).
 
 Frames added after Phase 2: `RequestHandle` 59 (K1), `HttpRequest` 60 (ADR 0029), `RunStdin` 61 with `Stdin` 46 /
-`StdinEof` 47 (ADR 0030), `DbQuery` 62 (ADR 0031: `DATA` JSON `{handle, query}` → `OK` + `DATA` + `HITS`, 1 = database error).
+`StdinEof` 47 (ADR 0030), `DbQuery` 62 (ADR 0031: `DATA` JSON `{handle, query}` → `OK` + `DATA` + `HITS`, 1 = database error),
+`RedactExpose` 63 (as `Redact`; vault-value hits mark their handles exposed, SPEC §6.4), `MarkExposed` 64 (`E_HANDLE` → `OK`).
 
 ## 8. Recovery key display (ADR 0011 #2, proposed)
 
