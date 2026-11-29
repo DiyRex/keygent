@@ -26,7 +26,7 @@ const INSTRUCTIONS: &str = "keygent keeps secret values out of your context. Cal
 exist (names and descriptions, never values). To use one, call run with a shell command that names it as \
 {{keygent:<handle>}} (or $ENV_NAME from list_handles): the value is injected into that command only, and its output \
 comes back redacted. For an HTTPS API, http_request is better still: put {{keygent:<handle>}} in a header and no \
-program ever holds the secret. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
+program ever holds the secret. For a Postgres database listed with db:read, db_query runs read-only SQL the same way. Secrets listed as custody reach commands as realistic stand-ins of the same format (the real \
 value is only added to requests to hosts the user approved), so a token-like value in run output is the stand-in, not \
 a leak. If the secret you need isn't listed, call request_handle so the user can add it.";
 
@@ -165,6 +165,20 @@ fn tools() -> Value {
                 ]),
             ),
             tool(
+                "db_query",
+                "Run one read-only SQL query (SELECT, WITH, EXPLAIN, SHOW, TABLE or VALUES) against a Postgres \
+                 database whose connection URL is the secret: keygent connects itself, so neither you nor any \
+                 program sees the credentials. Rows come back tab-separated with secrets redacted (max 500). Only \
+                 handles listed with db:read can be used.",
+                schema(
+                    vec![
+                        ("handle", "string", "The handle holding the postgres:// URL"),
+                        ("query", "string", "One read-only SQL statement"),
+                    ],
+                    &["handle", "query"],
+                ),
+            ),
+            tool(
                 "request_handle",
                 "Ask the user to add a secret that isn't listed yet. They add the value themselves; it never passes \
                  through you.",
@@ -205,6 +219,7 @@ fn call_tool(name: &str, args: Option<&Value>) -> Result<Value, (i64, String)> {
         "list_handles" => &[],
         "run" => &["command", "cwd", "max_runtime_minutes"],
         "http_request" => &["method", "url", "headers", "body"],
+        "db_query" => &["handle", "query"],
         "request_handle" => &["handle", "reason"],
         _ => return bad(&format!("Unknown tool: {name}")),
     };
@@ -256,6 +271,18 @@ fn call_tool(name: &str, args: Option<&Value>) -> Result<Value, (i64, String)> {
             }
             let req = args.map(Value::compact).unwrap_or_default();
             http_request(&d, &req)
+        }
+        "db_query" => {
+            let (Some(h), Some(q)) = (
+                arg(args, "handle").and_then(Value::as_str),
+                arg(args, "query").and_then(Value::as_str),
+            ) else {
+                return bad("db_query needs a string 'handle' and a string 'query'");
+            };
+            return Ok(match super::grants::db_query(&d, h, q) {
+                Ok((t, is_err)) => text_result(t, is_err),
+                Err(e) => text_result(e.to_string(), true),
+            });
         }
         "request_handle" => {
             let Some(h) = arg(args, "handle").and_then(Value::as_str) else {

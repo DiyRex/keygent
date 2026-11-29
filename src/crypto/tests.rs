@@ -154,3 +154,24 @@ fn random_below_in_range() {
     }
     assert!(random_below(0).is_err());
 }
+
+/// RFC 7677 §3: the published SCRAM-SHA-256 exchange (user "user", password "pencil").
+#[test]
+fn scram_sha256_matches_rfc_7677() {
+    let salt = [
+        0x5b, 0x6d, 0x99, 0x68, 0x9d, 0x12, 0x35, 0x8e, 0xec, 0xa0, 0x4b, 0x14, 0x12, 0x36, 0xfa,
+        0x81,
+    ];
+    let auth = "n=user,r=rOprNGfwEbeRWgbNEkqO,\
+                r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,\
+                c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0";
+    let (proof, server) = scram_sha256(b"pencil", &salt, 4096, auth.as_bytes()).unwrap();
+    assert_eq!(
+        hex(&proof),
+        "747cdb65aa56224e2352137e52d7bdcad6a0f738df30782caa69a2cfb0277554"
+    );
+    assert_eq!(
+        hex(&server),
+        "eabae24d1062db75a9451ff0b6ea7e98c8546549ff741e672d3251b2397de46e"
+    );
+}

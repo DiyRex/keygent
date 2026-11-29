@@ -82,7 +82,9 @@ fn mcp_lists_runs_and_requests_through_the_broker() {
     m.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     let r = m.call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
     assert!(
-        r.contains(r#""name":"run""#) && r.contains(r#""name":"request_handle""#),
+        r.contains(r#""name":"run""#)
+            && r.contains(r#""name":"request_handle""#)
+            && r.contains(r#""name":"db_query""#),
         "{r}"
     );
 

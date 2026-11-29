@@ -447,6 +447,38 @@ pub fn request(a: Args) -> Result<()> {
     Ok(())
 }
 
+/// `keygent query <handle> '<SQL>'` (K3, ADR 0031): one read-only query, made by the broker with the handle's URL.
+pub fn query(a: Args) -> Result<()> {
+    let [handle, sql] = a.pos.as_slice() else {
+        return Err(Error::Usage("keygent query <handle> '<SELECT …>'"));
+    };
+    let (out, is_err) = db_query(&platform::dirs()?, handle, sql)?;
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    if is_err {
+        return Err(Error::Exit(1));
+    }
+    Ok(())
+}
+
+/// Ask the broker for one read-only query; returns the redacted result and whether it is a database error.
+pub(super) fn db_query(d: &platform::Dirs, handle: &str, sql: &str) -> Result<(String, bool)> {
+    use crate::hook::json::Value;
+    let req = Value::Obj(vec![
+        ("handle".to_owned(), Value::str(handle)),
+        ("query".to_owned(), Value::str(sql)),
+    ])
+    .compact();
+    let mut c = client::connect(d, Class::Run)?;
+    c.no_read_timeout()?;
+    let p = msg::encode_data(req.as_bytes(), None).map_err(|_| Error::TooLarge("1 MiB"))?;
+    let f = c.request(ty::DB_QUERY, &p)?;
+    if f.ty != ty::OK {
+        return Err(Error::BrokerUnverified);
+    }
+    let (out, is_err) = msg::decode_data(&f.payload, true).map_err(|_| Error::BrokerUnverified)?;
+    Ok((String::from_utf8_lossy(&out).into_owned(), is_err != 0))
+}
+
 /// Queue "please add `handle`" (K1); returns the one line for the agent.
 pub(super) fn request_handle(
     d: &platform::Dirs,

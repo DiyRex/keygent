@@ -615,7 +615,7 @@ fn copy_exact(r: &mut impl Read, w: &mut dyn Upstream, mut n: usize) -> io::Resu
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn b64_encode(data: &[u8]) -> Vec<u8> {
+pub(super) fn b64_encode(data: &[u8]) -> Vec<u8> {
     let mut o = Vec::with_capacity(data.len().div_ceil(3).saturating_mul(4));
     for c in data.chunks(3) {
         let b = [
@@ -636,7 +636,7 @@ fn b64_encode(data: &[u8]) -> Vec<u8> {
     o
 }
 
-fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
     let s = s
         .strip_suffix(b"==")
         .or_else(|| s.strip_suffix(b"="))
@@ -695,7 +695,7 @@ const CA_BUNDLES: &[&str] = &[
 ];
 
 /// Parse every `CERTIFICATE` block of the first bundle found; fail closed if none yields a root.
-fn system_roots() -> io::Result<rustls::RootCertStore> {
+pub(super) fn system_roots() -> io::Result<rustls::RootCertStore> {
     let mut roots = rustls::RootCertStore::empty();
     for path in CA_BUNDLES {
         let Ok(pem) = std::fs::read_to_string(path) else {

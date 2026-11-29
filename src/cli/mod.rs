@@ -42,6 +42,7 @@ Run:      run [--max-runtime 30m] -- '<command with {{keygent:<handle>}}>' · ru
           capture <handle> -- '<command>'   (stores the command's stdout as a new secret)
 Approve:  pending · approve [<id>] [--remember] · deny [<id> | --all]
           request <handle> [--for \"<reason>\"]   (agent: ask the user to add a missing secret)
+          query <handle> '<SELECT …>'   (agent: read-only database query; the handle needs --db read)
 Rules:    rule add <handle> [--home scratch] -- <program> [args… | * | ** --flag --value-flag=]
           rule ls <handle> · rule rm <handle> <n>
 Project:  trust · untrust   (.keygent.toml: version = 1, then [secrets] entries)
@@ -53,12 +54,12 @@ Secrets:  add <handle> [--env NAME] [--description TEXT] [--no-custody] [--multi
           rm <handle> · rename <old> <new> · ls · reveal <handle>
           edit <handle> [--env NAME] [--description TEXT] [--mode allow|confirm|approve|deny]
                         [--binding env|file] [--argv deny|allow] [--custody on|off]
-                        [--allow-host HOST] [--remove-host HOST]
+                        [--allow-host HOST] [--remove-host HOST] [--db read|off]
           edit --settings [--ttl-max SECS] [--idle SECS] [--run-max-minutes N] [--remember on|off]
                           [--default-mode MODE]
           import <.env file> [--overwrite] [--delete]
 Agents:   integrate claude [--remove]   (Claude Code hooks)
-          mcp   (stdio MCP server for any agent: list_handles, run, http_request, request_handle)
+          mcp   (stdio MCP server for any agent: list_handles, run, http_request, db_query, request_handle)
           mcp-wrap [--max-runtime 4h] -- '<MCP server command>'   (run another MCP server under keygent)
 Other:    version · help
 ";
@@ -231,6 +232,12 @@ fn run(argv: &[String]) -> Result<()> {
             "keygent mcp-wrap [--max-runtime 4h] -- '<MCP server command>'",
         )?),
         #[cfg(unix)]
+        "query" => grants::query(Args::parse(
+            &rest,
+            &[],
+            "keygent query <handle> '<SELECT …>'",
+        )?),
+        #[cfg(unix)]
         "request" => grants::request(Args::parse(
             &rest,
             &[("--for", true)],
@@ -315,6 +322,7 @@ fn run(argv: &[String]) -> Result<()> {
                 ("--binding", true),
                 ("--argv", true),
                 ("--custody", true),
+                ("--db", true),
                 ("--allow-host", true),
                 ("--remove-host", true),
                 ("--settings", false),

@@ -74,6 +74,16 @@ tasks:
         && cargo test --locked --features test-profile
         && cargo build --locked --features test-profile && python3 tests/smoke/pty_smoke.py /target/debug/keygent'
 
+  linux:db:
+    desc: Broker-side Postgres test (tests/db.rs) on Linux; Postgres refuses root, so it runs as a normal user
+    cmds:
+      - >-
+        docker run --rm -v "{{.ROOT_DIR}}:/src:ro" -v keygent-cargo-registry:/usr/local/cargo/registry
+        {{.LINUX_IMAGE}} sh -c 'apt-get -qq update >/dev/null && apt-get -qq install -y postgresql >/dev/null 2>&1;
+        useradd -m t; chmod -R a+rwX /usr/local/cargo /usr/local/rustup;
+        su t -c "cd /src && CARGO_TARGET_DIR=/home/t/target KEYGENT_TEST_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin)
+        cargo test --locked --features test-profile --test db -- --nocapture"'
+
   smoke:tty:
     desc: Real-terminal smoke test (pty) of echo-off input and the alternate screen
     cmds:

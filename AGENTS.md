@@ -48,7 +48,7 @@ Progress is tracked in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Approvals are observed by the broker** (native UV with broker text, `keygent approve` + passphrase, console passkey).
   Never trust a client or hook that says "approved". Claude Code's dialog is the T1-only `confirm` mode (ADR 0007).
 - **Fail closed in the broker.** If redaction fails or the vault state is unknown, withhold the output and return a one-line error.
-- **No custom crypto.** Use only the RustCrypto crates: `chacha20poly1305`, `argon2`, `hkdf`, `sha2`, `hmac`, `p256` (verify only), `zeroize`, `getrandom`.
+- **No custom crypto.** Use only the RustCrypto crates: `chacha20poly1305`, `argon2`, `hkdf`, `sha2`, `hmac`, `p256` (verify only), `zeroize`, `getrandom`, `pbkdf2` (SCRAM for broker-side Postgres only, ADR 0031).
 - **Auth is the gate** for add, reveal, rotate, rm, edit/policy, import, trust, approve and passkey enrollment. TTY and agent-marker checks are UX only.
 - **The design baseline is SPEC v6.** A change needs an ADR and a row in SPEC §17. Data formats live in `docs/FORMATS.md`.
 - **Plaintext boundary:** only `crypto/`, `vault/`, `broker/`, `redact/` (and `cli/` during auth) may use `Secret`/`Dek`/`Subkey`.

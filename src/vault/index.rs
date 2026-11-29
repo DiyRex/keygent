@@ -125,6 +125,8 @@ pub struct HandleRec {
     /// Credential custody (ADR 0022): runs get a dummy and the broker proxy instead of the value. Only effective for
     /// single-line env-bound values; others always use approval.
     pub custody: bool,
+    /// Read-only broker-side queries with this handle's connection URL (K3, ADR 0031). Off unless the human enables it.
+    pub db: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -340,6 +342,10 @@ fn enc_handle(e: &mut Encoder, h: &HandleRec) -> std::result::Result<(), TlvErro
         e.bytes(th::PREVIOUS_VALUE, p.expose())?;
     }
     e.bool(th::CUSTODY, h.custody)?;
+    // written only when on, so vaults that never use it keep their bytes (and older binaries can read them)
+    if h.db {
+        e.bool(th::DB, true)?;
+    }
     Ok(())
 }
 
@@ -467,6 +473,10 @@ fn decode_handle(d: &mut Decoder<'_>) -> std::result::Result<HandleRec, TlvError
         Some(v) => d.as_bool(th::CUSTODY, v)?,
         None => true,
     };
+    let db = match d.opt(th::DB)? {
+        Some(v) => d.as_bool(th::DB, v)?,
+        None => false,
+    };
     if previous_value.is_some() != previous_version_until.is_some() {
         return Err(TlvError::Shape(th::PREVIOUS_VALUE));
     }
@@ -488,6 +498,7 @@ fn decode_handle(d: &mut Decoder<'_>) -> std::result::Result<HandleRec, TlvError
         config_seen,
         previous_value,
         custody,
+        db,
     })
 }
 
@@ -641,6 +652,7 @@ pub fn new_handle(
         config_seen: Vec::new(),
         previous_value: None,
         custody: true,
+        db: false,
     }
 }
 

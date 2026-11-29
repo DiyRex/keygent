@@ -94,7 +94,8 @@ See SPEC §14.
 - [x] K2a `keygent mcp` (stdio MCP server: list_handles, run, request_handle; verified with Claude Code as client, ADR 0028)
 - [x] K2b broker-side `http_request` (one-shot custody proxy, approved hosts only, verified live against httpbin.org, ADR 0029)
 - [x] K4 `keygent mcp-wrap`: third-party MCP servers with their secret, output redacted ([ADR 0030](adr/0030-mcp-wrap.md))
-- [ ] K3 from the KV comparison ([spike 08](spikes/08-kv-comparison.md)): broker-side Postgres/Redis queries (size check first)
+- [x] K3a broker-side Postgres queries: `edit --db read`, `keygent query`, MCP `db_query`; read-only transaction, SCRAM, verified TLS, +33 KB ([ADR 0031](adr/0031-broker-side-db-queries.md))
+- [ ] K3b broker-side Redis queries (same frame and opt-in, read-command allowlist)
 - [ ] S4 Web console: loopback random port, passkeys (Touch ID / Windows Hello), write-only value entry, gated reveal, approvals (ADR 0005 amendment)
 
 **Env sets** ([ADR 0019](adr/0019-env-sets.md))

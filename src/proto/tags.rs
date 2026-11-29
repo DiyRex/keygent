@@ -35,6 +35,8 @@ pub mod handle {
     pub const PREVIOUS_VALUE: u16 = 0x0210;
     /// u8 0/1, optional: credential custody (ADR 0022). Absent means on.
     pub const CUSTODY: u16 = 0x0211;
+    /// bool, optional, written only when on: read-only broker-side queries (K3, ADR 0031). Absent means off.
+    pub const DB: u16 = 0x0212;
 }
 
 pub mod allow_rule {
@@ -113,6 +115,8 @@ pub mod proto {
     pub const E_DESCRIPTION: u16 = 0x1026;
     pub const E_CUSTODY: u16 = 0x1027;
     pub const E_HOST: u16 = 0x1028;
+    /// bool, optional (present only when on): the handle allows read-only `db_query` (ADR 0031).
+    pub const E_DB: u16 = 0x1029;
     pub const DATA: u16 = 0x1030;
     pub const HITS: u16 = 0x1031;
     pub const CMD: u16 = 0x1040;

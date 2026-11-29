@@ -662,7 +662,7 @@ pub fn edit(a: Args) -> Result<()> {
     if a.has("--settings") {
         return edit_settings(a);
     }
-    let usage = "keygent edit <handle> [--env N] [--description T] [--mode M] [--custody on|off] [--allow-host H] …";
+    let usage = "keygent edit <handle> [--env N] [--description T] [--mode M] [--custody on|off] [--allow-host H] [--db read|off] …";
     let h = one_handle(&a, usage)?;
     let env = a.value("--env").map(str::to_owned);
     if let Some(e) = &env {
@@ -700,6 +700,14 @@ pub fn edit(a: Args) -> Result<()> {
             _ => Err(Error::Usage("--custody on|off")),
         })
         .transpose()?;
+    let db = a
+        .value("--db")
+        .map(|c| match c {
+            "read" => Ok(true),
+            "off" => Ok(false),
+            _ => Err(Error::Usage("--db read|off")),
+        })
+        .transpose()?;
     let allow_host = a.value("--allow-host").map(str::to_owned);
     let remove_host = a.value("--remove-host").map(str::to_owned);
     for h in allow_host.iter().chain(remove_host.iter()) {
@@ -715,6 +723,7 @@ pub fn edit(a: Args) -> Result<()> {
         && binding.is_none()
         && argv.is_none()
         && custody.is_none()
+        && db.is_none()
         && allow_host.is_none()
         && remove_host.is_none()
     {
@@ -772,6 +781,17 @@ pub fn edit(a: Args) -> Result<()> {
             );
         }
     }
+    if let Some(q) = db {
+        let name = |on: bool| if on { "read" } else { "off" };
+        diff.push(format!("  db:          {} → {}", name(rec.db), name(q)));
+        if q {
+            diff.push(
+                "  db read: agents may run read-only queries with this connection URL; results are redacted \
+                 (ADR 0031). A read-only database role is the strongest guarantee"
+                    .into(),
+            );
+        }
+    }
     if let Some(x) = &allow_host {
         diff.push(format!(
             "  hosts:       + {x}  (the value may be sent to this host through the custody proxy)"
@@ -791,6 +811,7 @@ pub fn edit(a: Args) -> Result<()> {
         || binding.is_some()
         || argv.is_some()
         || custody.is_some()
+        || db.is_some()
         || allow_host.is_some()
         || remove_host.is_some();
     let rec = v
@@ -814,6 +835,9 @@ pub fn edit(a: Args) -> Result<()> {
     }
     if let Some(c) = custody {
         rec.custody = c;
+    }
+    if let Some(q) = db {
+        rec.db = q;
     }
     if let Some(x) = allow_host
         && !rec.hosts.contains(&x)

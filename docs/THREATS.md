@@ -103,6 +103,9 @@ All items below are tagged **`known-gap`** in the leak suite: the test asserts t
    - **Device pepper** on Linux/Windows is readable by any same-user process, so it protects only against off-box copies.
    - `Redact` inherently confirms a candidate value. The defense is the 80-bit strength floor plus rate limits.
    - Old `backup` files stay decryptable with the old factors after `passwd`/`rekey`.
+   - **`db_query` on a handle with `--db read`** reads whatever the database role can read, and read-only mode doesn't block every
+     side-effect function (`pg_terminate_backend`, advisory locks, `dblink` if installed). A role with read-only grants is the strong
+     guarantee ([ADR 0031](adr/0031-broker-side-db-queries.md)).
 1. **(T2, was misfiled as T3 before v6) A child's env is readable by same-user processes while it runs:** `/proc/<pid>/environ`, `KERN_PROCARGS2`, PEB via
    `ReadProcessMemory`. Fix: Phase 6 egress proxy. Observed 2026-11-16 ([spike 04](spikes/04-platform-unix.md) §2): readable on Linux and macOS for third-party binaries.
    macOS 26 strips the env of Apple platform binaries (`/usr/bin/curl`) from `KERN_PROCARGS2`. That is undocumented and version-dependent,

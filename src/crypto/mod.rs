@@ -369,6 +369,39 @@ pub fn hmac_verify(key: &Subkey, data: &[u8], tag: &[u8]) -> bool {
     }
 }
 
+/// SCRAM-SHA-256 (RFC 5802, RFC 7677) for broker-side Postgres auth (ADR 0031): from the password, salt, iteration
+/// count and AuthMessage, the client proof to send and the server signature to check. Intermediate keys zeroize.
+pub fn scram_sha256(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    auth_message: &[u8],
+) -> Result<([u8; 32], [u8; 32])> {
+    let mac = |key: &[u8], data: &[u8]| -> Result<Zeroizing<[u8; 32]>> {
+        let mut m =
+            <HmacSha256 as hmac::KeyInit>::new_from_slice(key).map_err(|_| Error::Internal(7))?;
+        m.update(data);
+        Ok(Zeroizing::new(m.finalize().into_bytes().into()))
+    };
+    let mut salted = Zeroizing::new([0u8; 32]);
+    pbkdf2::pbkdf2::<HmacSha256>(password, salt, iterations, salted.as_mut())
+        .map_err(|_| Error::Internal(7))?;
+    let client_key = mac(salted.as_ref(), b"Client Key")?;
+    let stored = Zeroizing::new(sha256(client_key.as_ref()));
+    let signature = mac(stored.as_ref(), auth_message)?;
+    let mut proof = [0u8; 32];
+    for ((p, k), s) in proof
+        .iter_mut()
+        .zip(client_key.iter())
+        .zip(signature.iter())
+    {
+        *p = k ^ s;
+    }
+    let server_key = mac(salted.as_ref(), b"Server Key")?;
+    let server_signature = *mac(server_key.as_ref(), auth_message)?;
+    Ok((proof, server_signature))
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -58,6 +58,9 @@ pub mod ty {
     pub const HTTP_REQUEST: u8 = 60;
     /// `Run{grant_id}` with the client's stdin relayed to the child (`STDIN`/`STDIN_EOF` frames): wrapped MCP servers.
     pub const RUN_STDIN: u8 = 61;
+    /// `DbQuery{DATA: JSON {handle, query}}` (K3): one read-only query with a handle's database URL, made by the broker.
+    /// Reply `OK` + `DATA` (the redacted result) + `HITS` (1 when the result is a database error, else 0).
+    pub const DB_QUERY: u8 = 62;
 }
 
 #[derive(Debug, PartialEq, Eq)]
