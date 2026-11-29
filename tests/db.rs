@@ -273,3 +273,179 @@ fn read_only_queries_run_in_the_broker_and_come_back_redacted() {
     assert_no_plaintext(&root, &pw);
     assert_no_plaintext(&root, &stored);
 }
+
+/// `redis-server` on PATH (or `KEYGENT_TEST_REDIS_BIN`).
+fn redis_bin() -> Option<PathBuf> {
+    if let Ok(b) = std::env::var("KEYGENT_TEST_REDIS_BIN") {
+        return Some(PathBuf::from(b));
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/bin"),
+        ])
+        .map(|d| d.join("redis-server"))
+        .find(|p| p.exists())
+}
+
+/// One RESP command over a plain connection (seeding only).
+fn resp(s: &mut std::net::TcpStream, args: &[&str]) {
+    use std::io::Read;
+    let mut m = format!("*{}\r\n", args.len());
+    for a in args {
+        m.push_str(&format!("${}\r\n{a}\r\n", a.len()));
+    }
+    s.write_all(m.as_bytes()).unwrap();
+    let mut b = [0u8; 256];
+    let n = s.read(&mut b).unwrap();
+    assert!(
+        n > 0 && b[0] != b'-',
+        "{}",
+        String::from_utf8_lossy(&b[..n])
+    );
+}
+
+#[test]
+fn redis_reads_run_in_the_broker_and_writes_are_refused() {
+    let Some(bin) = redis_bin().filter(|_| Path::new("/usr/bin/openssl").exists()) else {
+        eprintln!("skip: needs redis-server (or KEYGENT_TEST_REDIS_BIN) and openssl");
+        return;
+    };
+    let side = Root::new();
+    sh(&format!(
+        "cd '{}' && \
+         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 1 \
+           -subj '/CN=keygent test CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' && \
+         openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout leaf.key -out leaf.csr -subj '/CN=localhost' && \
+         printf 'subjectAltName=DNS:localhost\\nextendedKeyUsage=serverAuth\\n' > ext && \
+         openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 1 -extfile ext",
+        side.0.display()
+    ));
+    let pw = canary();
+    let stored = canary();
+    let (plain, tls_port) = (free_port(), free_port());
+    let child = Command::new(&bin)
+        .args([
+            "--port",
+            &plain.to_string(),
+            "--tls-port",
+            &tls_port.to_string(),
+        ])
+        .args([
+            "--bind",
+            "127.0.0.1",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--tls-auth-clients",
+            "no",
+        ])
+        .args(["--requirepass", &pw])
+        .arg("--tls-cert-file")
+        .arg(side.0.join("leaf.pem"))
+        .arg("--tls-key-file")
+        .arg(side.0.join("leaf.key"))
+        .arg("--tls-ca-cert-file")
+        .arg(side.0.join("ca.pem"))
+        .arg("--dir")
+        .arg(&side.0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _redis = Pg(child);
+    assert!(
+        wait_until(|| std::net::TcpStream::connect(("127.0.0.1", plain)).is_ok()),
+        "redis didn't start"
+    );
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", plain)).unwrap();
+    resp(&mut s, &["AUTH", &pw]);
+    resp(&mut s, &["SET", "greeting", "hello world"]);
+    resp(&mut s, &["SET", "cfg:stripe", &stored]);
+    resp(&mut s, &["HSET", "user:1", "name", "Ada"]);
+    let mut mset = vec!["MSET"];
+    let keys: Vec<String> = (0..600).map(|i| format!("n:{i}")).collect();
+    for k in &keys {
+        mset.extend([k.as_str(), "1"]);
+    }
+    resp(&mut s, &mset);
+
+    let root = Root::new();
+    init(&root);
+    let ca = side.0.join("ca.pem");
+    let url = format!(
+        "rediss://:{pw}@localhost:{tls_port}?sslrootcert={}",
+        ca.display()
+    );
+    assert_eq!(add(&root, "cache/main", &url).0, 0);
+    assert_eq!(
+        add(
+            &root,
+            "cache/plain",
+            &format!("redis://:{pw}@127.0.0.1:{plain}/0")
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        add(
+            &root,
+            "cache/wrong",
+            &format!("redis://:nope@127.0.0.1:{plain}")
+        )
+        .0,
+        0
+    );
+    assert_eq!(add(&root, "stripe/key", &stored).0, 0);
+    assert_eq!(unseal(&root, &[]).0, 0);
+    for h in ["cache/main", "cache/plain", "cache/wrong"] {
+        let (code, _, err) = run(&root, &["edit", h, "--db", "read"], &[PASS, "y"]);
+        assert_eq!(code, 0, "{err}");
+    }
+    let q = |h: &str, cmd: &str| run(&root, &["query", h, cmd], &[]);
+
+    // reads over verified TLS and plain loopback; a stored secret comes back redacted
+    assert_eq!(q("cache/main", "GET greeting").1, "hello world\n");
+    assert_eq!(q("cache/plain", "get greeting").1, "hello world\n");
+    assert_eq!(
+        q("cache/main", "GET cfg:stripe").1,
+        "‹keygent:stripe/key›\n"
+    );
+    assert_eq!(q("cache/main", "HGETALL user:1").1, "1) name\n2) Ada\n");
+    assert_eq!(q("cache/main", "GET missing").1, "(nil)\n");
+    assert_eq!(q("cache/main", "EXISTS greeting").1, "(integer) 1\n");
+    let (_, out, _) = q("cache/main", "KEYS n:*");
+    assert!(
+        out.ends_with("500) n:") || out.contains("\n(more not returned)\n"),
+        "{out}"
+    );
+
+    // writes, admin and scripting never reach the server; nothing changed
+    for bad in [
+        "SET greeting x",
+        "DEL greeting",
+        "FLUSHALL",
+        "CONFIG GET requirepass",
+        "EVAL \"return 1\" 0",
+    ] {
+        let (code, _, err) = q("cache/main", bad);
+        assert_eq!(code, 64, "{bad}: {err}");
+    }
+    assert_eq!(q("cache/main", "GET greeting").1, "hello world\n");
+
+    // a wrong password is a database error, not a keygent one
+    let (code, out, _) = q("cache/wrong", "PING");
+    assert_eq!(code, 1);
+    assert!(out.starts_with("ERROR auth: WRONGPASS"), "{out}");
+
+    let audit = std::fs::read_to_string(root.0.join("state/audit.jsonl")).unwrap();
+    assert!(
+        audit.contains(r#""event":"db_query","handles":["cache/main"],"decision":"ok""#),
+        "{audit}"
+    );
+    assert!(!audit.contains("greeting"), "{audit}");
+    assert_no_plaintext(&root, &pw);
+    assert_no_plaintext(&root, &stored);
+}
