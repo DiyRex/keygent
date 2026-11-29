@@ -10,7 +10,7 @@ Open with https://excalidraw.com (File → Open) or the VS Code "Excalidraw" ext
 
 | File | Shows |
 |---|---|
-| `01-system-architecture.excalidraw` | Components, trust zones, where plaintext exists |
+| `01-system-architecture.excalidraw` | Components, trust zones, where plaintext exists; hooks, MCP, the optional OS sandbox, custody proxy and broker-side HTTP/DB clients |
 | `02-trust-boundaries.excalidraw` | Attacker tiers T1–T3, what a same-user agent can and cannot do |
 | `03-run-sequence.excalidraw` | `keygent run` with the default `approve` policy (broker-observed approval), end to end |
 | `04-key-hierarchy.excalidraw` | Unlock factors → KEK slots → DEK → HKDF subkeys, `vault.kgt` layout |
@@ -19,3 +19,5 @@ Open with https://excalidraw.com (File → Open) or the VS Code "Excalidraw" ext
 | `07-platform-matrix.excalidraw` | Linux / macOS / Windows primitives behind the `Platform` trait |
 | `08-release-pipeline.excalidraw` | Release-only pipeline, signing and provenance |
 | `09-hook-composition.excalidraw` | Why other tools' hooks are chained behind keygent (parallel hooks vs chain composer) |
+| `10-value-paths.excalidraw` | Every way an agent can use a handle (run, custody, http_request, db_query, mcp-wrap): who decided, where the value goes, what the agent gets |
+| `11-sandboxed-run.excalidraw` | A run from inside Claude Code's sandbox: the broker detects the sandboxed caller and asks the human (ADR 0032) |
