@@ -407,11 +407,13 @@ server. For example, in an MCP config:
 { "mcpServers": { "keygent": { "type": "stdio", "command": "keygent", "args": ["mcp"] } } }
 ```
 
-It offers four tools:
+It offers five tools:
 - `list_handles`: names and descriptions, never values.
 - `run`: a command with `{{keygent:<handle>}}` placeholders, approved and redacted exactly like `keygent run`.
 - `http_request`: keygent itself makes an HTTPS call with the secret in a header, for hosts you approved, so no program
   ever holds the key ([ADR 0029](docs/adr/0029-broker-side-http.md)).
+- `db_query`: keygent itself runs one read-only SQL statement on a Postgres database whose URL is the secret, for handles
+  you enabled with `keygent edit <handle> --db read` ([ADR 0031](docs/adr/0031-broker-side-db-queries.md)).
 - `request_handle`: asks you to add a missing secret. Without hooks, nothing stops such an agent from reading a `.env` file directly, so keep secrets
 in keygent, not in project files ([ADR 0028](docs/adr/0028-mcp-server.md)).
 
@@ -500,7 +502,7 @@ Every run that uses an exposed handle prints a one-line reminder to `keygent rot
 | Vault | `init [--own-passphrase]` · `unseal [--ttl]` · `seal` · `status` · `passwd`🔑 · `rekey`🔑 · `recover` · `verify` · `backup` · `restore`🔑 |
 | Secrets | `add`🔑 · `edit`🔑 · `rm`🔑 · `rename`🔑 · `rotate [--undo]`🔑 · `import`🔑 · `reveal`🔑 |
 | Approvals | `pending` · `approve [--remember]`🔑 · `deny` |
-| Agent-safe | `ls` · `run -- <cmd>` · `capture <handle> -- <cmd>` · `check <cmd>` · `untrust` · `request <handle> [--for "<reason>"]` (asks you to add a missing secret; you answer with `keygent add`) |
+| Agent-safe | `ls` · `run -- <cmd>` · `capture <handle> -- <cmd>` · `check <cmd>` · `untrust` · `request <handle> [--for "<reason>"]` (asks you to add a missing secret; you answer with `keygent add`) · `query <handle> '<SELECT …>'` (read-only Postgres query made by keygent; needs `edit <handle> --db read`) |
 | Project | `manifest init` · `manifest add <handle> [--env NAME] [--file]` · `trust`🔑 |
 | Console | `ui` · `passkey add`🔑 · `passkey ls` · `passkey rm`🔑 |
 | Integration | `integrate claude [--project] [--remove]` · `integrate lean-ctx [--remove]` · `doctor` · `uninstall [--purge]` |

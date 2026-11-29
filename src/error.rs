@@ -33,6 +33,8 @@ pub enum PolicyMsg {
     NotTrusted,
     /// A custody handle whose value has line breaks or other control bytes (ADR 0022: custody needs a plain token).
     CustodyMultiline(String),
+    /// `db_query` on a handle the human hasn't enabled for queries (K3, ADR 0031).
+    DbOff(String),
 }
 
 /// Every failure keygent itself reports. Variants hold only non-secret data (handles, env names, limits, codes).
@@ -194,6 +196,7 @@ impl fmt::Display for Error {
                 PolicyMsg::NoRemember => f.write_str("keygent: --remember isn't available for this run (it runs code keygent can't fully show)"),
                 PolicyMsg::NotTrusted => f.write_str("keygent: .keygent.toml changed — ask the user to run 'keygent trust'"),
                 PolicyMsg::CustodyMultiline(h) => write!(f, "keygent: {} has control bytes — ask the user to set '--custody off'", short(h)),
+                PolicyMsg::DbOff(h) => write!(f, "keygent: queries on {} are off — ask the user: keygent edit {} --db read", short_n(h, 24), short_n(h, 24)),
             },
             Error::Remote(_, m) => f.write_str(m),
             Error::NoPending => f.write_str("keygent: no pending requests"),
@@ -300,6 +303,7 @@ mod tests {
             Error::Policy(PolicyMsg::NoRemember),
             Error::Policy(PolicyMsg::NotTrusted),
             Error::Policy(PolicyMsg::CustodyMultiline(long.clone())),
+            Error::Policy(PolicyMsg::DbOff(long.clone())),
             Error::NoManifest,
             Error::BadManifest(0),
             Error::BadManifest(usize::MAX),

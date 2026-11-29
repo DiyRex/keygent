@@ -212,6 +212,7 @@ pub struct ListEntry {
     pub description: String,
     pub custody: bool,
     pub hosts: Vec<String>,
+    pub db: bool,
 }
 
 pub fn encode_list(entries: &[ListEntry]) -> Result<Vec<u8>, TlvError> {
@@ -227,6 +228,9 @@ pub fn encode_list(entries: &[ListEntry]) -> Result<Vec<u8>, TlvError> {
             e.bool(t::E_CUSTODY, x.custody)?;
             for h in &x.hosts {
                 e.utf8(t::E_HOST, h)?;
+            }
+            if x.db {
+                e.bool(t::E_DB, true)?;
             }
             Ok(())
         })?;
@@ -257,6 +261,10 @@ pub fn decode_list(b: &[u8]) -> Result<Vec<ListEntry>, TlvError> {
         for h in s.list(t::E_HOST)? {
             hosts.push(string(&s, t::E_HOST, h)?);
         }
+        let db = match s.opt(t::E_DB)? {
+            Some(v) => s.as_bool(t::E_DB, v)?,
+            None => false,
+        };
         s.finish()?;
         out.push(ListEntry {
             handle,
@@ -267,6 +275,7 @@ pub fn decode_list(b: &[u8]) -> Result<Vec<ListEntry>, TlvError> {
             description,
             custody,
             hosts,
+            db,
         });
     }
     d.finish()?;
@@ -607,6 +616,7 @@ mod tests {
             description: "d".into(),
             custody: true,
             hosts: vec!["api.example.com".into()],
+            db: true,
         }];
         assert_eq!(decode_list(&encode_list(&l).unwrap()).unwrap(), l);
         let e = ErrMsg {

@@ -165,6 +165,7 @@ fn handle(shared: &Arc<Shared>, mut s: UnixStream) {
         ty::UNTRUST => untrust(shared, &mut s, &req.payload),
         ty::REQUEST_HANDLE => request_handle(shared, &mut s, &req.payload),
         ty::HTTP_REQUEST => http_request(shared, &mut s, &req.payload),
+        ty::DB_QUERY => db_query(shared, &mut s, &req.payload),
         ty::AUDIT_VERIFY if msg::expect_empty(&req.payload).is_ok() => audit_verify(shared, &mut s),
         ty::RUN => run_grant(shared, s, &req.payload, false),
         ty::RUN_STDIN => run_grant(shared, s, &req.payload, true),
@@ -217,6 +218,7 @@ fn list(shared: &Shared, s: &mut UnixStream) {
                 description: r.description.clone(),
                 custody: r.custody,
                 hosts: r.hosts.clone(),
+                db: r.db,
             })
             .collect::<Vec<ListEntry>>()
     }) else {
@@ -607,6 +609,22 @@ fn http_request(shared: &Arc<Shared>, s: &mut UnixStream, payload: &[u8]) {
     };
     let r = super::http::parse(&data).and_then(|req| super::http::execute(shared, &req));
     match r.and_then(|out| msg::encode_data(&out, None).map_err(|_| Error::TooLarge("1 MiB"))) {
+        Ok(p) => {
+            let _ = frame::write(s, ty::OK, &p);
+        }
+        Err(e) => send_error(s, &e),
+    }
+}
+
+/// `DbQuery` (K3, ADR 0031): one read-only query, made by the broker with the handle's URL (`broker::db`).
+fn db_query(shared: &Arc<Shared>, s: &mut UnixStream, payload: &[u8]) {
+    let Ok((data, _)) = msg::decode_data(payload, false) else {
+        return bad_request(s);
+    };
+    let r = super::db::parse(&data).and_then(|req| super::db::execute(shared, &req));
+    match r.and_then(|(out, is_err)| {
+        msg::encode_data(&out, Some(u32::from(is_err))).map_err(|_| Error::TooLarge("1 MiB"))
+    }) {
         Ok(p) => {
             let _ = frame::write(s, ty::OK, &p);
         }

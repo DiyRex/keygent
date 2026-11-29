@@ -291,6 +291,9 @@ pub(super) fn ls_text(d: &Dirs) -> Result<String> {
                 line.push_str(&e.hosts.join(","));
             }
         }
+        if e.db {
+            line.push_str("  db:read");
+        }
         if e.exposed {
             line.push_str("  EXPOSED — rotate it");
         }
