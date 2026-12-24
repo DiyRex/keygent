@@ -33,7 +33,7 @@ Every phase ends with tests **on Linux, macOS and Windows**, the leak suite, and
 - [x] Secrets: `add [--multiline | --from-file]`, `ls`, `rm`, `rename`, `rotate [--undo]`, `edit`, `import [--delete] [--overwrite]`, `reveal` (clipboard) — `--copy` needs a manual check
 - [x] Module skeleton per SPEC §4.2 + preflight plaintext-boundary gate
 - [x] Strength estimator, grammars, collisions, limits; disk-full safety
-- [ ] Unit tests (SPEC §11) — 207 unit + 75 end-to-end pass on macOS and Linux (v0.2.0); Windows pending; cargo-fuzz targets pending (tooling)
+- [ ] Unit tests (SPEC §11) — 207 unit + 75 end-to-end pass on macOS and Linux (v0.2.0); Windows pending; first cargo-fuzz targets (hook JSON, TLV/frames, redactor) in `fuzz/` ([ADR 0037](adr/0037-library-split-and-fuzzing.md)), the rest of the SPEC §11 list pending
 
 ## Phase 2 — Broker + run
 
